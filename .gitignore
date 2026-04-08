@@ -1,0 +1,45 @@
+# Matter data (contains sensitive legal documents, PII, case data)
+matters/
+~/.legal-agent/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Environment and secrets
+.env
+.env.*
+*.key
+*.pem
+credentials.*
+
+# Cache
+.diskcache/
+*.cache
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test artifacts
+.pytest_cache/
+.coverage
+htmlcov/

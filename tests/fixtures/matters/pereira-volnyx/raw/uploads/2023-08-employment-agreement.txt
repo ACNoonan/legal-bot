@@ -1,0 +1,79 @@
+EMPLOYMENT AGREEMENT
+
+
+This Employment Agreement (this "Agreement") is entered into as of August 12, 2023 (the "Effective Date") by and between Volnyx Labs, Inc., a Delaware corporation with principal offices at 1209 Orange Street, Wilmington, Delaware 19801 ("Company"), and Marisol Pereira, an individual residing at Calle de Velázquez 47, 3º Izq., 28001 Madrid, Spain ("Employee").
+
+
+1. POSITION AND DUTIES.
+
+Employee shall serve as EU Sales Lead, reporting to the Chief Executive Officer. Employee shall devote her full business time and attention to the affairs of the Company.
+
+
+2. COMPENSATION.
+
+2.1 Base Salary. Company shall pay Employee a base salary of €95,000 per annum, payable in equal monthly installments in accordance with the Company's standard payroll practices.
+
+2.2 Commissions. Employee shall be entitled to commissions in accordance with the Sales Compensation Plan attached as Schedule A, which the Company may amend from time to time upon written notice to Employee.
+
+2.3 Equity. Employee shall be granted 12,000 incentive stock options pursuant to the Company's 2021 Equity Incentive Plan, vesting over four (4) years with a one-year cliff.
+
+
+3. TERM.
+
+This Agreement shall commence on September 5, 2023 (the "Start Date") and shall continue until terminated in accordance with Section 6.
+
+
+4. CONFIDENTIALITY.
+
+Employee acknowledges that, in the course of her employment, she will have access to confidential and proprietary information of the Company. Employee agrees to hold all such information in strict confidence and not to use or disclose it except as required for the performance of her duties hereunder. This obligation shall survive termination of employment indefinitely.
+
+
+5. ASSIGNMENT OF INVENTIONS.
+
+Any inventions, works of authorship, discoveries, or improvements conceived, made, or reduced to practice by Employee during the course of her employment that relate to the business of the Company shall be the sole and exclusive property of the Company.
+
+
+6. TERMINATION.
+
+6.1 Termination for Cause. The Company may terminate Employee's employment for Cause upon written notice. "Cause" means (i) material breach of this Agreement; (ii) gross negligence or willful misconduct; (iii) fraud or theft; or (iv) conviction of a felony.
+
+6.2 Termination Without Cause. The Company may terminate Employee's employment without Cause upon thirty (30) days' written notice. Upon such termination, Employee shall be entitled to a severance payment equal to three (3) months of Base Salary.
+
+
+7. RESTRICTIVE COVENANTS.
+
+7.1 Non-Competition. During the term of Employee's employment and for a period of twelve (12) months following the termination thereof for any reason, Employee shall not, directly or indirectly, engage in, own any interest in, or provide services to any Competing Business within the European Union.[3]
+
+7.2 Non-Solicitation. For twelve (12) months following termination, Employee shall not solicit Company customers or employees with whom she had material contact during the final twelve (12) months of her employment.
+
+7.3 Definition. "Competing Business" means any business engaged in the development, marketing, or sale of agentic artificial intelligence software for enterprise customers.
+
+
+8. GOVERNING LAW; JURISDICTION.
+
+This Agreement shall be governed by and construed in accordance with the laws of the State of Delaware, without regard to conflict of laws principles. The parties consent to the exclusive jurisdiction of the state and federal courts located in New Castle County, Delaware.
+
+
+9. ENTIRE AGREEMENT.
+
+This Agreement, together with the Schedules hereto, constitutes the entire agreement between the parties with respect to the subject matter hereof and supersedes all prior or contemporaneous agreements, whether written or oral.
+
+
+IN WITNESS WHEREOF, the parties have executed this Agreement as of the Effective Date.
+
+
+VOLNYX LABS, INC.                       MARISOL PEREIRA
+
+By: /s/ Jonas Reuter                    /s/ Marisol Pereira
+Name: Jonas Reuter                      Date: August 12, 2023
+Title: Chief Executive Officer
+Date: August 12, 2023
+
+
+--------------------------------------------------------------------------------
+FOOTNOTES
+
+[3] Notwithstanding the foregoing, the restrictions set forth in Section 7.1
+    shall not apply, and shall be of no force or effect, in the event Employee's
+    employment is terminated by the Company without Cause pursuant to Section
+    6.2.

@@ -1,5 +1,6 @@
 # Matter data (contains sensitive legal documents, PII, case data)
-matters/
+# Anchored to repo root only, so tests/fixtures/matters/ is NOT ignored.
+/matters/
 ~/.legal-agent/
 
 # Python

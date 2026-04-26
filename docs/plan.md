@@ -2,13 +2,121 @@
 
 ## Goal
 
-Create a private, CLI-first research agent for one active legal matter at a time. The system accepts manually provided situation context, builds a matter-scoped knowledge base, independently gathers approved legal authorities, and produces citation-backed research notes that explicitly flag uncertainty and refuse to present themselves as legal counsel.
+Personal, CLI-first research agent for one active legal matter at a time. The system mirrors how a lawyer organizes a new matter: ingest the user's documents and free text, build a strict event timeline, identify all parties and the one being represented, spot legal issues against the timeline in chronological order, agentically research authorities for each issue, and produce a "where you stand today" standing brief written from the representing party's posture. Citation-grounded throughout, never legal advice.
+
+---
+
+## Status (Working Doc — last updated 2026-04-26)
+
+This section is a snapshot of where the implementation actually stands. The rest of this document is the future-tense design; this section is the present-tense reality. Update on every meaningful change.
+
+### Implemented
+
+- **Matter lifecycle.** `matter create / list / switch`; active-matter pointer in `~/.legal-agent/state.toml`; `LEGAL_AGENT_HOME` env var for test isolation.
+- **Storage.** Full per-matter SQLite schema (matter, parties, documents, chunks, chunks_fts + sync triggers, events, memos, issues, citations, facts, clarifications, standing_briefs). Filesystem layout: `~/.legal-agent/matters/{id}/{matter.db, raw/{uploads,emails,authorities,web}, exports}`.
+- **Intake.** `intake upload` for `.txt`, `.md`, `.eml` — copies file under `raw/`, runs interim chunker, inserts `documents` + `chunks` rows.
+- **Lexical search.** `legal-agent search "<query>"` with auto-quoted terms (so hyphens don't trigger FTS5 NOT), `--doc-class` / `--source-type` filters, snippet highlighting via FTS5 `snippet()`, sorted by BM25.
+- **LLM tool-call layer.** `legal_agent/llm/extract.py` provides a generic `extract_list(client, item_model, ...)` that wraps any Pydantic model as a forced `record_items` tool, validates each item, and feeds validation errors back as `tool_result` errors with `is_error=true` for up to N retries. No higher-level RAG framework — direct anthropic SDK + Pydantic.
+- **Event extraction.** `timeline build` runs LLM extraction over a single document (or all user-fact docs) and inserts `events` rows with source-anchoring (`source_chunk_id` + JSON `source_span = {start_offset, end_offset, quote}`). Unanchored quotes are persisted with confidence downgraded to `inferred` so the user can review. `timeline show` prints the chronological table.
+- **Test fixtures.** Pereira v. Volnyx synthetic matter at `tests/fixtures/matters/pereira-volnyx/` — 9 text/email/markdown documents, 2 generated images (WhatsApp screenshot + phone-photo of contract), ground-truth timeline JSON with 19 events + 2 disputed alternatives + engineered edge cases (date conflicts, single-source events, fictitious citation, footnote carve-out).
+- **Test suite.** 33 pytest tests covering matter lifecycle, intake, FTS triggers, search behavior, and event extraction with a mocked Anthropic client. No live API calls in tests.
+
+### Interim / placeholder
+
+- **Chunker is paragraph-based with a character cap.** The plan calls for 512-token, section-aware, footnote-with-parent, SAC-prefixed chunks measured by the embedding tokenizer. That arrives with the embedding milestone.
+- **No semantic search yet.** sqlite-vec is not yet wired in; only BM25 lexical retrieval is live.
+- **No PDF / image / .docx parsing yet.** Only `.txt` / `.md` / `.eml` ingest. Images are rejected with a clear error.
+- **No prompt caching, Files API, or Citations feature live.** Schema and helpers are designed to support them, but nothing currently sends document blocks via Files API or enables Citations.
+
+### Not started
+
+- Party extraction (M4)
+- Issue spotting (M5)
+- Source connectors / `ingest fetch` for CourtListener / GovInfo / BOE / EUR-Lex (M6)
+- Per-issue research with the full citation-verification pipeline (M7)
+- Standing brief generation (M8)
+- Follow-up `ask` mode + Presidio redaction + reranking + evals (M9)
+
+### Quickstart (current state)
+
+```bash
+git clone https://github.com/ACNoonan/legal-bot.git && cd legal-bot
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest                                            # 33 tests, no API calls
+
+# Optional: timeline build needs a key
+export ANTHROPIC_API_KEY=sk-ant-...
+
+# Round-trip a test matter
+.venv/bin/legal-agent matter create "Smoke"
+.venv/bin/legal-agent intake upload tests/fixtures/matters/pereira-volnyx/raw/uploads/2023-08-employment-agreement.txt
+.venv/bin/legal-agent search "non-competition"
+.venv/bin/legal-agent timeline build
+.venv/bin/legal-agent timeline show
+```
+
+### Next decision point
+
+The user-chosen next step is one of:
+
+- **Party extraction (M4).** Same tool-call pattern as event extraction; reuses the LLM helper. Continues the timeline-first pipeline.
+- **Section-aware chunker + Anthropic Files API + image / PDF / docx parsing.** Improves retrieval quality (the "Madrid commission" zero-result finding shows the current chunker is a real cap), unblocks more document types, and lays the cache-friendly groundwork for research synthesis.
+
+---
+
+## Primary Workflow
+
+The agent runs an explicit, stepwise intake pipeline before any open-ended Q&A is available.
+
+```
+1. INTAKE
+   User provides files (PDF, email threads, contracts, correspondence)
+   and free text. Agent ingests into matter storage. No analysis yet.
+
+2. TIMELINE CONSTRUCTION
+   Agent extracts dated events from the corpus. Each event records:
+   date (with precision), description, actors, source span (which doc
+   + offsets), and confidence. User reviews, edits, confirms, locks.
+   The locked timeline is the canonical narrative.
+
+3. PARTY IDENTIFICATION
+   Agent extracts parties from timeline + documents and clusters
+   name variants. User confirms canonical names and roles, then
+   designates exactly one REPRESENTING PARTY. All downstream framing
+   speaks from that party's posture.
+
+4. ISSUE SPOTTING (per event, in chronological order)
+   For each confirmed event or event cluster, agent identifies legal
+   questions the event triggers or affects (contract formation,
+   breach, SOL anchors, notice, jurisdictional hooks, etc.), framed
+   from the representing party's posture. User reviews and prioritizes.
+
+5. AGENTIC RESEARCH (per issue)
+   Hybrid retrieval over matter + authorities. Agent fetches additional
+   authorities via connectors when matter context is insufficient. Each
+   issue resolves to a verified-citation memo or "insufficient support"
+   with suggested searches.
+
+6. STANDING BRIEF
+   Synthesize timeline + issues + research from the representing party's
+   perspective: posture summary, timeline at a glance, ranked issues with
+   current best read, exposure and leverage, deadlines and SOL clocks,
+   ranked open questions. Every claim cited.
+
+7. FOLLOW-UP (ask mode)
+   User asks targeted questions; agent answers grounded in the populated
+   matter state plus fresh retrieval as needed.
+```
+
+Steps 1–6 are the deterministic intake pipeline. Step 7 is the long-tail Q&A loop that operates on top of a populated matter.
 
 ## Principles
 
-- **Research memo, not advice.** Every substantive claim must cite matter evidence or a retrieved authority. If support is insufficient, the agent says so and suggests what to search next.
-- **User facts, authorities, and AI outputs are never mixed.** Model-generated summaries are stored in a separate class and never treated as source truth.
-- **Citation grounding is verified, not assumed.** Every citation in an output is machine-checked against source databases before being presented to the user.
+- **Research memo, not advice.** Every substantive claim cites matter evidence or a retrieved authority. Insufficient support → say so and suggest what to search.
+- **Timeline is canonical.** Once locked, all downstream reasoning anchors to it. No legal claim rests on undated facts.
+- **Representing party is explicit.** The agent never speaks neutrally once a representing party is designated. Adverse facts surface as exposure, not omission.
+- **User facts, authorities, and AI outputs never mix.** Model-generated summaries are stored in a separate class and never treated as source truth.
+- **Citation grounding is verified, not assumed.** Every citation is machine-checked against source databases before being shown.
 - **Ambiguity is surfaced, not papered over.** When jurisdiction, timeline, governing law, or procedural posture is materially missing, the agent asks — it does not guess.
 
 ---
@@ -19,36 +127,45 @@ Create a private, CLI-first research agent for one active legal matter at a time
 User (CLI)
   │
   ├─► MatterManager
-  │     ├─► FactProfile         (structured facts, issues, jurisdictions, open questions)
-  │     ├─► DocumentStore        (raw files on disk, metadata + chunks in SQLite)
-  │     └─► AuthorityFetcher     (CourtListener, GovInfo, BOE, EUR-Lex, allowlisted web)
-  │           │
-  │           ▼
-  │     IngestionPipeline
-  │       ├─ Parse structure (PDF, HTML, plain text, email threads)
-  │       ├─ Section-aware chunking (512-token, hierarchical, SAC-prefixed)
-  │       ├─ Metadata extraction (jurisdiction, date, court, parties, section path)
-  │       ├─ FTS5 indexing (lexical / BM25)
-  │       └─ Embedding + sqlite-vec indexing (semantic)
+  │     ├─► IntakeStore          (raw user docs + free-text snippets)
+  │     ├─► Timeline             (dated events, sources, confidence)
+  │     ├─► PartyRegistry        (parties + representing_party flag)
+  │     ├─► IssueLedger          (legal questions tied to events)
+  │     ├─► AuthorityCorpus      (fetched + uploaded legal materials)
+  │     ├─► FactProfile          (free-form atomic facts that don't fit events)
+  │     └─► ClarificationLedger  (open questions to user)
+  │
+  ├─► IngestionPipeline
+  │     ├─ Parse structure (PDF, HTML, plain text, email threads, images)
+  │     ├─ Vision-based image extraction (WhatsApp screenshots, contract photos)
+  │     ├─ Section-aware chunking (512-token, hierarchical, SAC-prefixed)
+  │     ├─ Metadata extraction
+  │     ├─ FTS5 indexing (lexical / BM25)
+  │     ├─ Embedding + sqlite-vec indexing (semantic)
+  │     └─ Event candidate extraction → Timeline staging
   │
   ├─► HybridRetrieval
   │     ├─ BM25 via FTS5
   │     ├─ Dense vector via sqlite-vec
   │     ├─ Reciprocal Rank Fusion (k=60)
-  │     └─ Cross-encoder reranking (top-k before generation)
+  │     └─ Cross-encoder reranking (optional)
   │
-  ├─► ResearchAgent
-  │     ├─ Query decomposition (break legal question into sub-problems)
-  │     ├─ Iterative retrieval loop (retrieve → assess sufficiency → refine or proceed)
-  │     ├─ ClarificationLedger (structured research brief, missing-field detection)
-  │     ├─ CitationVerifier (eyecite extraction → CourtListener lookup → NLI entailment check)
-  │     └─ PIIRedactor (Presidio-based, placeholder mapping for cloud LLM calls)
+  ├─► IntakeAgents
+  │     ├─ EventExtractor        (per-chunk LLM → event candidates)
+  │     ├─ PartyExtractor        (NER + LLM, alias clustering)
+  │     └─ IssueSpotter          (per-event LLM, posture-framed)
   │
-  └─► ResearchMemo
-        ├─ Claims with inline citation IDs (verified)
-        ├─ Unresolved assumptions flagged
-        ├─ Unsupported conclusions refused
-        └─ Standard disclaimer
+  ├─► ResearchAgent (per-issue worker)
+  │     ├─ Iterative retrieval (matter + connectors)
+  │     ├─ CitationVerifier (eyecite → CourtListener → NLI entailment)
+  │     └─ PIIRedactor (Presidio, placeholder mapping)
+  │
+  ├─► StandingBriefGenerator
+  │     └─ Timeline + issues + research → posture-framed brief
+  │       for the representing party
+  │
+  └─► AskMode (follow-up)
+        └─ Grounded Q&A over the populated matter state
 ```
 
 ---
@@ -57,9 +174,10 @@ User (CLI)
 
 ### Design Decisions
 
-- **sqlite-vec + FTS5 in a single `.db` file per matter.** Single-file portability, zero infrastructure, built-in BM25, and published hybrid search patterns with RRF fusion. ChromaDB is ruled out (no built-in BM25). LanceDB is an alternative only if the corpus exceeds what sqlite-vec handles comfortably.
-- **Raw files on filesystem, metadata + chunks + embeddings in SQLite.** Large PDFs stay on disk; the DB stores everything needed for search and citation resolution.
-- **Citation graph as a first-class data structure.** Forward and backward citation links stored alongside chunks, enabling authority scoring and graph traversal.
+- **sqlite-vec + FTS5 in a single `.db` file per matter.** Single-file portability, zero infrastructure, built-in BM25, published hybrid search patterns with RRF fusion. ChromaDB is ruled out (no built-in BM25). LanceDB is an alternative only if the corpus exceeds what sqlite-vec handles comfortably.
+- **Raw files on filesystem, metadata + chunks + embeddings in SQLite.**
+- **Citation graph as a first-class data structure.**
+- **Timeline, parties, and issues are first-class tables**, not buckets inside a generic facts blob.
 
 ### SQLite Schema (per matter)
 
@@ -68,38 +186,79 @@ User (CLI)
 CREATE TABLE matter (
     id          TEXT PRIMARY KEY,
     name        TEXT NOT NULL,
-    jurisdictions TEXT,          -- JSON array: ["us-federal", "us-de", "es"]
+    jurisdictions TEXT,           -- JSON array
     status      TEXT DEFAULT 'active',
+    timeline_locked_at TEXT,      -- once set, downstream stages may run
     created_at  TEXT DEFAULT (datetime('now')),
     updated_at  TEXT DEFAULT (datetime('now'))
 );
 
--- Fact profile: structured facts, issues, open questions
-CREATE TABLE facts (
-    id          INTEGER PRIMARY KEY,
-    matter_id   TEXT REFERENCES matter(id),
-    category    TEXT NOT NULL,   -- 'fact' | 'issue' | 'open_question' | 'jurisdiction' | 'timeline'
-    content     TEXT NOT NULL,
-    source      TEXT,            -- which document or user input provided this
-    created_at  TEXT DEFAULT (datetime('now'))
+-- Parties involved in the matter
+CREATE TABLE parties (
+    id              TEXT PRIMARY KEY,
+    matter_id       TEXT REFERENCES matter(id),
+    name            TEXT NOT NULL,
+    role            TEXT,             -- 'individual' | 'company' | 'agency' | 'court' | 'other'
+    aliases         TEXT,             -- JSON array of name variants
+    is_representing INTEGER DEFAULT 0,-- exactly one party should have = 1
+    notes           TEXT,
+    created_at      TEXT DEFAULT (datetime('now'))
+);
+
+-- Timeline of events
+CREATE TABLE events (
+    id                INTEGER PRIMARY KEY,
+    matter_id         TEXT REFERENCES matter(id),
+    event_date        TEXT,           -- ISO 8601; NULL allowed for unknown
+    date_precision    TEXT,           -- 'day' | 'month' | 'year' | 'range' | 'unknown'
+    date_end          TEXT,           -- if precision = 'range'
+    description       TEXT NOT NULL,
+    actor_party_ids   TEXT,           -- JSON array of party IDs
+    source_doc_id     TEXT REFERENCES documents(id),
+    source_chunk_id   INTEGER REFERENCES chunks(id),
+    source_span       TEXT,           -- JSON: {start_offset, end_offset, quote}
+    confidence        TEXT,           -- 'asserted' | 'inferred' | 'disputed'
+    confirmed_by_user INTEGER DEFAULT 0,
+    user_notes        TEXT,
+    created_at        TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX events_matter_date ON events(matter_id, event_date);
+
+-- Legal issues spotted against events
+CREATE TABLE issues (
+    id                  INTEGER PRIMARY KEY,
+    matter_id           TEXT REFERENCES matter(id),
+    triggering_event_id INTEGER REFERENCES events(id),  -- nullable; some span multiple
+    related_event_ids   TEXT,        -- JSON array for cross-event issues
+    title               TEXT NOT NULL,
+    framing             TEXT NOT NULL,    -- "Did X breach the contract on Y?"
+    jurisdiction        TEXT,
+    legal_area          TEXT,             -- 'contract' | 'employment' | 'tort' | etc.
+    posture             TEXT,             -- framed from representing party's view
+    status              TEXT DEFAULT 'open', -- 'open' | 'researched' | 'unresolvable' | 'na'
+    research_memo_id    INTEGER REFERENCES memos(id),
+    priority            INTEGER,          -- 1 = highest impact on representing party
+    stale               INTEGER DEFAULT 0,-- set when timeline/parties change
+    created_at          TEXT DEFAULT (datetime('now'))
 );
 
 -- Raw documents (metadata; actual files on disk)
 CREATE TABLE documents (
-    id              TEXT PRIMARY KEY,
-    matter_id       TEXT REFERENCES matter(id),
-    doc_class       TEXT NOT NULL,   -- 'user_fact' | 'authority' | 'ai_output'
-    source_type     TEXT NOT NULL,   -- 'upload' | 'email_paste' | 'courtlistener' | 'govinfo' | 'boe' | 'eurlex' | 'web'
-    raw_path        TEXT,            -- relative path under {matter_dir}/raw/
-    fetch_url       TEXT,
-    fetch_date      TEXT,
-    canonical_citation TEXT,         -- e.g. "531 U.S. 98" or "Ley Orgánica 3/2007"
-    title           TEXT,
-    court           TEXT,
-    jurisdiction    TEXT,
-    decided_date    TEXT,
-    doc_metadata    TEXT,            -- JSON blob for source-specific fields
-    created_at      TEXT DEFAULT (datetime('now'))
+    id                 TEXT PRIMARY KEY,
+    matter_id          TEXT REFERENCES matter(id),
+    doc_class          TEXT NOT NULL,    -- 'user_fact' | 'authority' | 'ai_output'
+    source_type        TEXT NOT NULL,    -- 'upload' | 'image_upload' | 'email_paste' | 'courtlistener' | 'govinfo' | 'boe' | 'eurlex' | 'web'
+    raw_path           TEXT,             -- relative path under {matter_dir}/raw/
+    fetch_url          TEXT,
+    fetch_date         TEXT,
+    canonical_citation TEXT,
+    title              TEXT,
+    court              TEXT,
+    jurisdiction       TEXT,
+    decided_date       TEXT,
+    doc_metadata       TEXT,             -- JSON
+    created_at         TEXT DEFAULT (datetime('now'))
 );
 
 -- Chunks with section-aware boundaries
@@ -107,60 +266,84 @@ CREATE TABLE chunks (
     id              INTEGER PRIMARY KEY,
     document_id     TEXT REFERENCES documents(id),
     content         TEXT NOT NULL,
-    section_path    TEXT,            -- e.g. "Part II > Section 3 > Holding"
-    start_offset    INTEGER,         -- byte offset in raw document
+    section_path    TEXT,
+    start_offset    INTEGER,
     end_offset      INTEGER,
-    chunk_index     INTEGER,         -- ordering within document
+    chunk_index     INTEGER,
     token_count     INTEGER,
-    summary_prefix  TEXT,            -- SAC: document-level summary prepended before embedding
+    summary_prefix  TEXT,                -- SAC document-level summary
     created_at      TEXT DEFAULT (datetime('now'))
 );
 
 -- FTS5 index for BM25 lexical search
 CREATE VIRTUAL TABLE chunks_fts USING fts5(
-    content,
-    section_path,
-    content=chunks,
-    content_rowid=id
+    content, section_path,
+    content=chunks, content_rowid=id
 );
 
 -- sqlite-vec index for dense vector search
--- (created via sqlite-vec API; stores embeddings linked to chunk IDs)
+-- (created via sqlite-vec API; embeddings linked to chunk IDs)
 
 -- Citation graph
 CREATE TABLE citations (
-    id              INTEGER PRIMARY KEY,
-    from_chunk_id   INTEGER REFERENCES chunks(id),
-    to_document_id  TEXT REFERENCES documents(id),  -- what is being cited
-    citation_text   TEXT NOT NULL,                   -- raw citation string
-    citation_type   TEXT,                            -- 'case' | 'statute' | 'regulation' | 'secondary'
-    verified_status TEXT,                            -- 'verified' | 'not_found' | 'ambiguous' | 'invalid' | NULL
-    verified_at     TEXT,
-    courtlistener_cluster_id INTEGER                 -- if verified against CourtListener
+    id                       INTEGER PRIMARY KEY,
+    from_chunk_id            INTEGER REFERENCES chunks(id),
+    to_document_id           TEXT REFERENCES documents(id),
+    citation_text            TEXT NOT NULL,
+    citation_type            TEXT,        -- 'case' | 'statute' | 'regulation' | 'secondary'
+    verified_status          TEXT,        -- 'verified' | 'not_found' | 'ambiguous' | 'invalid' | NULL
+    verified_at              TEXT,
+    courtlistener_cluster_id INTEGER
 );
 
--- Clarification ledger
+-- Free-form atomic facts that don't fit events/parties/issues
+CREATE TABLE facts (
+    id          INTEGER PRIMARY KEY,
+    matter_id   TEXT REFERENCES matter(id),
+    category    TEXT NOT NULL,    -- 'fact' | 'governing_law' | 'forum_clause' | 'other'
+    content     TEXT NOT NULL,
+    source      TEXT,
+    created_at  TEXT DEFAULT (datetime('now'))
+);
+
+-- Clarification ledger (open questions to the user)
 CREATE TABLE clarifications (
-    id              INTEGER PRIMARY KEY,
-    matter_id       TEXT REFERENCES matter(id),
-    field           TEXT NOT NULL,   -- 'jurisdiction' | 'governing_law' | 'timeline' | 'procedural_posture' | etc.
-    question        TEXT NOT NULL,
-    answer          TEXT,
-    status          TEXT DEFAULT 'open',  -- 'open' | 'answered' | 'assumed'
-    created_at      TEXT DEFAULT (datetime('now')),
-    answered_at     TEXT
+    id          INTEGER PRIMARY KEY,
+    matter_id   TEXT REFERENCES matter(id),
+    field       TEXT NOT NULL,    -- 'jurisdiction' | 'timeline_gap' | 'governing_law' | etc.
+    question    TEXT NOT NULL,
+    answer      TEXT,
+    status      TEXT DEFAULT 'open',  -- 'open' | 'answered' | 'assumed'
+    created_at  TEXT DEFAULT (datetime('now')),
+    answered_at TEXT
 );
 
--- Research memos (AI outputs, explicitly separated)
+-- Issue research memos (AI outputs, explicitly separated)
 CREATE TABLE memos (
     id              INTEGER PRIMARY KEY,
     matter_id       TEXT REFERENCES matter(id),
+    issue_id        INTEGER REFERENCES issues(id), -- usually set; ask-mode memos may be NULL
     query           TEXT NOT NULL,
     content         TEXT NOT NULL,
-    citations_used  TEXT,           -- JSON array of citation IDs
-    unresolved      TEXT,           -- JSON array of flagged assumptions
-    model           TEXT,           -- which LLM produced this
+    citations_used  TEXT,             -- JSON
+    unresolved      TEXT,             -- JSON
+    model           TEXT,
     created_at      TEXT DEFAULT (datetime('now'))
+);
+
+-- Standing briefs (posture-framed synthesis)
+CREATE TABLE standing_briefs (
+    id                    INTEGER PRIMARY KEY,
+    matter_id             TEXT REFERENCES matter(id),
+    representing_party_id TEXT REFERENCES parties(id),
+    content               TEXT NOT NULL,
+    timeline_snapshot     TEXT,        -- JSON: event IDs covered + lock marker
+    issues_covered        TEXT,        -- JSON array of issue IDs
+    citations_used        TEXT,        -- JSON
+    unresolved            TEXT,        -- JSON: open questions, missing facts
+    model                 TEXT,
+    superseded_by         INTEGER REFERENCES standing_briefs(id),
+    created_at            TEXT DEFAULT (datetime('now'))
 );
 ```
 
@@ -168,14 +351,140 @@ CREATE TABLE memos (
 
 ```
 ~/.legal-agent/matters/{matter_id}/
-├── matter.db           # SQLite database (schema above)
-├── raw/                # Raw document files
-│   ├── uploads/        # User-provided PDFs, docs
-│   ├── emails/         # Pasted email threads (.txt)
-│   ├── authorities/    # Fetched court opinions, statutes
-│   └── web/            # Allowlisted web fetches
-└── exports/            # Generated memos, reports
+├── matter.db            # SQLite database (schema above)
+├── raw/
+│   ├── uploads/         # User-provided PDFs, docs
+│   ├── emails/          # Pasted email threads (.txt)
+│   ├── authorities/     # Fetched court opinions, statutes
+│   └── web/             # Allowlisted web fetches
+└── exports/             # Generated memos, standing briefs, reports
 ```
+
+---
+
+## Timeline Construction
+
+The timeline is the canonical narrative; everything downstream depends on it.
+
+### Pipeline
+
+1. **Extract candidates.** Per chunk, a structured-output LLM call produces `{date, date_precision, description, actor_names, source_span, confidence}` tuples. spaCy NER on dates serves as a sanity check; LLM/NER disagreements are flagged.
+2. **Normalize and dedupe.** The same event mentioned across multiple documents merges into one event with accumulated sources. Date conflicts are surfaced, never auto-resolved.
+3. **User review (`timeline review`).** Walks the user through events in date order. User confirms, edits, splits, merges, or discards. Confirmed events are marked `confirmed_by_user = 1`.
+4. **Lock (`timeline lock`).** Sets `matter.timeline_locked_at`. Downstream stages (issue spotting, research, brief) require a locked timeline.
+5. **Re-review on append.** Events added after lock mark dependent issues `stale = 1` until re-evaluated.
+
+### Date Handling
+
+- ISO 8601 with `date_precision`. "Sometime in summer 2024" → `event_date='2024-07-01'`, `date_precision='range'`, `date_end='2024-09-30'`.
+- "Unknown" is a valid value. The agent must not silently fill it.
+- Time zones are not modeled in v1; record in description if material.
+
+### Source Anchoring
+
+Every event must reference a specific `source_chunk_id` and `source_span` containing the supporting text, OR be marked `confidence='inferred'` with a `user_notes` rationale. Events with neither are rejected at insert.
+
+---
+
+## Party Registry
+
+### Pipeline
+
+1. Extract candidate parties from documents (NER + LLM).
+2. Cluster name variants (`Acme Corp.`, `Acme Corporation`, `Acme`).
+3. User reviews via `parties review` and confirms canonical names + roles.
+4. User runs `parties represent <id>` to designate the representing party. Exactly one is allowed.
+
+### Effect of Designation
+
+Once designated, all subsequent issue framings and the standing brief speak from that party's posture:
+
+- "Did the *opposing party* satisfy the notice requirement?" — not "Did notice happen?"
+- Adverse facts surface as **exposure** or **weakness**, not omission.
+- Procedural posture options favor the representing party where law allows.
+
+### Switching the Representing Party
+
+Allowed but flagged: open issues are marked `stale = 1`, and existing standing briefs are linked via `superseded_by` once a fresh brief is generated under the new posture.
+
+---
+
+## Issue Spotting
+
+### Pipeline
+
+1. **Event-by-event pass.** For each confirmed event, an LLM call asks: "What legal issues might this event trigger or affect, given (jurisdiction, parties, prior events)?" Output: candidate issues with `title`, `framing`, `legal_area`, jurisdiction guess, rough priority.
+2. **Cross-event consolidation.** Issues spanning multiple events (e.g., "Was the non-compete enforceable throughout the employment period?") merge; cross-references recorded in `related_event_ids`.
+3. **User review (`issues review`).** User edits framings, adds missed issues, deprioritizes, or marks `na`.
+4. **Prioritization.** Drivers: SOL/deadline proximity, monetary exposure, dispositive nature, novelty. The `priority` integer determines research order and brief ordering.
+
+### Posture Framing
+
+The `framing` and `posture` fields are written from the representing party's perspective, e.g.:
+
+> Issue: Whether the opposing party's late notice on 2024-10-12 forfeits its right to invoke the contractual cure period under §7.3, given Delaware governing law.
+
+This framing is what the per-issue research agent receives as the question to answer.
+
+---
+
+## Per-Issue Research
+
+For each issue (highest priority first), the research agent runs the loop:
+
+```
+1. RECEIVE issue (framing, jurisdiction, posture, related events, related facts)
+2. ASSESS sufficiency of existing matter authority corpus
+   → If sparse: dispatch connector queries (CourtListener, GovInfo, BOE, EUR-Lex)
+3. RETRIEVE via hybrid search (BM25 + vector + RRF) over matter + corpus
+4. EXTRACT relevant holdings, rules, reasoning from top-k chunks
+5. SYNTHESIZE issue memo with structured output (forced chunk-ID citations)
+6. VERIFY all citations (eyecite → CourtListener → NLI entailment)
+7. WRITE memo, link memos.id → issues.research_memo_id
+8. UPDATE issue.status = 'researched' or 'unresolvable'
+```
+
+If support is insufficient, the issue is marked `unresolvable` with a clarification logged describing what's missing.
+
+(Hybrid retrieval, embedding model, source connectors, citation verification, and PII handling are detailed in their own sections below.)
+
+---
+
+## Standing Brief
+
+Single document the representing party reads to answer "where do I stand today?"
+
+### Inputs
+
+- Locked timeline
+- Designated representing party
+- Researched issues (with memos) and unresolvable issues
+- Open clarifications
+- Free-form facts (governing law, forum clauses, etc.)
+
+### Sections
+
+1. **Posture summary** — one paragraph: who the representing party is, what the matter is, where it sits today.
+2. **Timeline at a glance** — confirmed events, condensed, in date order.
+3. **Issues, ranked** — for each researched issue: legal question, current best read, citations, confidence. Unresolvable issues listed with what's missing to resolve them.
+4. **Exposure and leverage** — adverse facts, favorable facts, and likely opposing arguments, all sourced.
+5. **Deadlines and clocks** — SOL anchors and other dated obligations the timeline implies. Each tied to a specific event.
+6. **Open questions ranked by impact** — pulls from clarifications and unresolvable issues, ordered by what would most change the analysis.
+7. **Disclaimer** — research memo, not advice.
+
+Every claim cites either a timeline event (with source span) or a verified authority. The brief generator rejects its own output if any claim lacks a citation.
+
+### Regeneration
+
+Standing briefs are snapshots. When timeline, parties, or issues change materially, prior briefs are kept in history and a new one is generated. The `superseded_by` field links the chain.
+
+---
+
+## Follow-up `ask` Mode
+
+Once a matter has a locked timeline, designated representing party, and researched issues, the user can ask targeted questions via `ask`. The agent grounds answers in the populated matter state plus fresh retrieval as needed; memos produced in `ask` mode are stored with `issue_id = NULL`.
+
+`ask` is intentionally a follow-up tool, not the primary entry point. The intake pipeline must be completed (or explicitly skipped per-step) before `ask` is enabled — this prevents the agent from answering substantive questions over an unstructured matter.
 
 ---
 
@@ -184,35 +493,50 @@ CREATE TABLE memos (
 ### Rules
 
 1. **512-token target size**, measured by the embedding model's tokenizer.
-2. **Section-aware boundaries.** Parse document structure first (headings, articles, holdings, dicta, footnotes). Never split mid-section if the section is under 512 tokens. Split within sections only when they exceed the limit.
-3. **Footnotes stay with parent.** A footnote is appended to the chunk containing its reference, even if this pushes slightly over 512 tokens.
-4. **One chunk = one citable location.** Every chunk must map to exactly one section path and byte range in the source document. Multi-section chunks cause citation ambiguity.
-5. **10-15% overlap** between consecutive chunks within the same section, to preserve context across boundaries.
-6. **Summary-Augmented Chunking (SAC).** Before embedding, prepend a 1-2 sentence document-level summary to each chunk. This reduces document-level retrieval mismatch without inflating storage (the summary is used at embedding time, optionally stored in `summary_prefix`).
-7. **Structural metadata per chunk.** Extract and store: `section_path`, `start_offset`, `end_offset`, `chunk_index`. This enables precise citation back to the source.
+2. **Section-aware boundaries.** Parse document structure first (headings, articles, holdings, dicta, footnotes). Never split mid-section if the section is under 512 tokens.
+3. **Footnotes stay with parent.** A footnote is appended to the chunk containing its reference even if this pushes slightly over 512 tokens.
+4. **One chunk = one citable location.** Every chunk maps to exactly one section path and byte range in the source document.
+5. **10–15% overlap** between consecutive chunks within the same section.
+6. **Summary-Augmented Chunking (SAC).** Prepend a 1–2 sentence document-level summary to each chunk before embedding.
+7. **Structural metadata per chunk.** Store `section_path`, `start_offset`, `end_offset`, `chunk_index`. This enables precise citation back to source — and is critical for event-source anchoring.
 
 ### Parser Priority
 
 | Format | Parser | Notes |
 |--------|--------|-------|
-| PDF | pdfplumber or PyMuPDF | Preserve page numbers, headings, tables |
-| HTML | BeautifulSoup + structure extraction | For CourtListener opinions, BOE legislation |
-| Plain text | Regex-based section detection | For pasted narratives, email threads |
-| Email threads | Custom parser | Split by sender/date, preserve thread structure |
+| PDF (born-digital) | PyMuPDF + pymupdf4llm locally; **native Anthropic PDF input** for Claude analysis pass | pymupdf4llm emits clean Markdown with char-level bbox anchoring (citation-ready). Native PDF input feeds page images + extracted text to Claude in one call (32 MB / 600-page limit on 1M-context models, 100 pages on 200K). |
+| PDF (scanned / photographed) | Marker (or Docling) | Best open-source quality for messy scans (layout + OCR + tables + footnotes). MIT/Apache 2.0; CPU-runnable on M-series. |
+| HTML | BeautifulSoup + readability-lxml | CourtListener opinions, BOE legislation |
+| Plain text | Regex-based section detection | Pasted narratives, free-form notes |
+| Email threads | stdlib `email` + `talon` | `talon` strips quoted replies and signatures; threading via `In-Reply-To` / `References` headers in our own code |
+| Word (.docx) | Docling | Unified Markdown schema with the PDF path |
+| Images (PNG, JPG) | Claude vision (anthropic SDK image input via `file_id`) | WhatsApp screenshots, phone photos. Extracted text becomes chunk content; original preserved at `raw/uploads/`. **Surya OCR** as local fallback (Tesseract is materially weaker on photos). |
+
+### Image-Derived Chunks
+
+Images (`source_type = 'image_upload'`) are first-class user evidence. For the personal-matter use case (WhatsApp screenshots of conversations, phone photos of paper contracts), vision-based extraction is the default: the anthropic SDK accepts images directly, and Claude returns a structured-text rendering that is then run through the same section-aware chunking and FTS5/sqlite-vec indexing as plain text. The original image stays at `raw/uploads/` for human review and re-extraction; chunk metadata records the original image filename. Source spans for events extracted from image-derived chunks are byte offsets into the extracted text — bounding-box-precise highlighting on the original image is a v2 concern.
+
+For chat screenshots specifically, the vision prompt asks for a normalized transcript: `[YYYY-MM-DD HH:MM] Sender: message`. This makes timestamp-bearing events directly extractable downstream. For document photos (contracts, letters), the prompt asks for layout-preserving text with section markers maintained.
+
+A **Surya OCR** fallback is available for `--local` mode and as a cost lever if image volume grows. Surya (MIT, ~90 languages, layout + reading order + OCR, CPU-runnable) is materially better than Tesseract on phone photos and chat screenshots. Vision extraction via Claude still leads on accuracy, so it remains the default.
 
 ---
 
 ## Embedding Model
 
-**Primary: voyage-law-2**
+**Primary: voyage-3-large** (replaces voyage-law-2, which Voyage has been sunsetting in favor of the v3 line)
 
-- $0.12/M tokens, first 50M tokens free
-- 1,024 dimensions, 16K token context (handles full opinions in a single pass for summary generation)
-- Trained on 1 trillion legal tokens across US, Chinese, German, Indian jurisdictions
-- +6% over OpenAI text-embedding-3-large on legal retrieval benchmarks; +15% on long-context legal retrieval
-- Legal RAG Bench showed legal-specific embeddings yield 90% retrieval accuracy vs 56% for general-purpose models. Retrieval sets the ceiling for the entire system.
+- 1024- or 2048-dim with Matryoshka, 32K token context, multilingual
+- Beats voyage-law-2 on Voyage's own legal benchmarks (LeCaRDv2, MAUD) and is dramatically better on Spanish — relevant for our BOE / ECLI corpus
+- ⚠ Verify current pricing and the deprecation status of voyage-law-2 against Voyage's docs before locking the choice in
 
-**Fallback: local embedding via Ollama** (e.g., `nomic-embed-text`) for `--local` mode. Lower legal-specific accuracy but keeps all data on-device.
+**Fallback: BGE-M3** for `--local` mode
+
+- Best all-rounder open-source embedder (dense + sparse + ColBERT-style multivec from a single model, 8K context, strong multilingual including Spanish)
+- ~2 GB; runs on CPU; keeps all data on-device
+- Multilingual-e5-large, gte-multilingual, jina-v3 are credible alternatives but offer no meaningful win over BGE-M3 for our use case
+
+Retrieval sets the ceiling for the entire system: Legal RAG Bench shows legal-aware retrieval at ~90% accuracy vs ~56% for general-purpose models, so the embedding choice matters more than most downstream model picks.
 
 ---
 
@@ -224,40 +548,72 @@ CREATE TABLE memos (
 Query
   │
   ├─► BM25 via FTS5
-  │     Strength: exact citations, party names, statute sections, legal terms of art
-  │     Returns: ranked chunk IDs with BM25 scores
+  │     Strength: exact citations, party names, statute sections, terms of art
   │
-  ├─► Dense vector via sqlite-vec (cosine distance)
+  ├─► Dense vector via sqlite-vec (cosine)
   │     Strength: conceptual similarity ("wrongful termination" ↔ "unfair dismissal")
-  │     Returns: ranked chunk IDs with cosine scores
   │
   └─► Reciprocal Rank Fusion (k=60)
         score = w_fts / (k + fts_rank) + w_vec / (k + vec_rank)
         │
         ▼
-      Top-N candidates
-        │
-        ▼
-      Cross-encoder reranking (optional, improves precision)
-        │
-        ▼
-      Final top-k chunks passed to agent
+      Top-N candidates → cross-encoder reranking (optional) → final top-k
 ```
 
 ### Metadata Filtering
 
-All retrieval queries can be filtered by:
 - `jurisdiction` (partition key — always filter first)
 - `doc_class` (user_fact vs authority)
 - `source_type` (courtlistener, govinfo, boe, etc.)
 - `decided_date` range
-- `court` level (supreme, appellate, trial)
+- `court` level
 
 ### Context Window Management
 
-- **Single long document (50-200 pages):** hierarchical chunking + SAC handles this at retrieval time. For final synthesis, use Claude's large context window.
-- **Cross-document synthesis:** map-reduce pattern. Extract key holdings/reasoning per document in parallel, then reduce into combined analysis with conflict identification.
-- **Iterative refinement:** if the agent's initial retrieval is insufficient, it refines the query and retrieves more before generating.
+- **Single long document (50–200 pages):** hierarchical chunking + SAC handles this at retrieval time. Final synthesis uses Claude's large context window.
+- **Cross-document synthesis:** map-reduce. Extract holdings/reasoning per document in parallel, then reduce into combined analysis with conflict identification.
+- **Iterative refinement:** if initial retrieval is insufficient, the agent refines the query and retrieves more before generating.
+
+---
+
+## Anthropic API Integration
+
+Adopting these features is architectural — they shape how every LLM-touching subsystem is built.
+
+### Adopt from day one
+
+- **Files API + 1-hour prompt caching.** Upload the matter corpus (parsed docs, retrieved authorities) once at intake; reference by `file_id` for every subsequent call (event extraction, party extraction, issue spotting, research synthesis, brief). Cache document blocks with `cache_control: {"type": "ephemeral", "ttl": "1h"}`. Cache reads at 0.1× of base input cost. Combined with the Batch API, corpus tokens come out to roughly 5% of nominal cost — the single biggest cost lever in the pipeline. Verify cache hits via `usage.cache_read_input_tokens` in tests.
+- **Native PDF input.** Feed PDFs directly to Claude via `{type: "document", source: {type: "file", file_id}}`. Internally Anthropic renders each page to an image *and* extracts text, then passes both to vision-capable models — beats local parsing for tables/forms/signatures and gives pixel-accurate page citations for free. Limits: 32 MB / 600 pages on 1M-context models, 100 pages on 200K. For PDFs over the limit, fall back to PyMuPDF + pymupdf4llm chunked by section.
+- **Citations feature** (see Citation Verification Pipeline). First line of source-anchoring defense; not optional for our use case.
+- **`client.messages.parse()` + Pydantic** for all extraction tools. Use `strict: true` on tool schemas. Catch `pydantic.ValidationError`, send the validator message back as a user message ("Your previous response failed validation: {error}. Retry."), retry up to 2× then escalate to a more capable model. No `instructor` library needed — the SDK's first-party `parse()` covers the same ground.
+- **Adaptive thinking** (`thinking: {"type": "adaptive"}`) with `effort: "high"` for Sonnet extraction passes and `effort: "xhigh"` for Opus brief synthesis. No `budget_tokens` to tune. Free intelligence boost.
+- **Vision input via `file_id`** (not inline base64) for chat screenshots and document photos. Distinct prompts per modality: chat screenshot → "transcribe preserving speaker turns, timestamps, message boundaries"; document photo → "OCR preserving layout, headings, footnotes, signature blocks."
+
+### Adopt at later milestones
+
+- **Batch API** for bulk event extraction across hundreds of chunks (M3) and NLI verification at scale (M9). 50% discount on all tokens, ≤24 hr SLA, supports tools/vision/citations/caching. Pair with prompt caching: shared system + document prefix caches once, reads cheaply across the whole batch.
+- **Compaction** (`compact-2026-01-12` beta) for `ask` mode once a matter has a populated standing brief. Triggers around 150K tokens by default. Critical: append full `response.content` blocks to messages (not just text) — compaction blocks must round-trip.
+- **Task budgets** (`task-budgets-2026-03-13` beta) for the issue-research agentic loop. Tells the model how many tokens it has across the whole loop so it self-moderates.
+- **Anthropic SDK `tool_runner`** helper for the per-issue research agentic loop (M7). Manual loops elsewhere where step-by-step observability matters more than convenience.
+
+### Skip entirely
+
+- **Managed Agents.** Our pipeline is code-orchestrated and stepwise (timeline → parties → issues → brief), not open-ended exploration. SQLite is our source of truth; we control the loop.
+- **Memory tool** (`memory_20250818`). We have SQLite with a structured schema — that's our memory. Don't bolt on Claude's filesystem-based memory.
+- **Computer use.**
+- **MCP servers.** CourtListener / GovInfo / BOE / EUR-Lex don't have first-party MCP servers, and rolling our own is more work than calling REST from a tool function.
+- **Web search / web fetch tools.** Defer; revisit only if corpus retrieval keeps missing in M9. The verified-citation pipeline gives stronger grounding than web search in any case.
+- The deprecated `output_format` parameter and `budget_tokens`. Use `output_config.format` and adaptive thinking instead.
+
+### Critical architectural constraint
+
+The **Citations feature is incompatible with `output_config.format`** (structured outputs) — the API returns 400. Any call that needs *both* citation grounding *and* a strict typed schema must use Citations + a strict-schema tool with `tool_choice: {"type": "tool", "name": "..."}` instead of `output_config.format`. This shapes every extraction-with-citations contract. Encode the rule in the tool-contract layer from the start.
+
+### Default model assignment
+
+- **Claude Opus 4.7** — standing brief synthesis (`effort: xhigh`); per-issue research synthesis where final output quality matters most
+- **Claude Sonnet 4.6** — event extraction, party extraction, issue spotting (`effort: high`); the workhorse for structured extraction across the matter
+- **Claude Haiku 4.5** — local NLI fallback if Bespoke-MiniCheck unavailable; high-volume citation triage; cheap classifications
 
 ---
 
@@ -266,96 +622,85 @@ All retrieval queries can be filtered by:
 ### CourtListener (US Federal + State)
 
 - **API:** `https://www.courtlistener.com/api/rest/v4/`
-- **Auth:** HTTP Token (free account required)
+- **Auth:** HTTP Token (free)
 - **Rate limit:** 5,000 requests/hour
-- **Key endpoints:**
-  - `/search/` — full-text search across opinions, with Django-style filters
-  - `/opinions/` — individual opinion text (HTML with citations, plain text)
-  - `/clusters/` — opinion clusters (majority, dissent, concurrence)
-  - `/citation-lookup/` — POST endpoint: validates citations against 18M+ database. **Critical for hallucination prevention.** Accepts up to 64K chars of text, returns normalized citations with status codes (200=found, 404=valid but not in DB, 400=invalid reporter, 300=ambiguous)
-  - `/citations/` — citation network traversal
-- **Coverage:** 3,358 jurisdictions, 18M+ citations, nearly 500M PACER/RECAP objects
+- **Key endpoints:** `/search/`, `/opinions/`, `/clusters/`, `/citation-lookup/` (validates citations against 18M+ database — critical for hallucination prevention; status codes 200/404/400/300), `/citations/`
+- **Coverage:** 3,358 jurisdictions, 18M+ citations, ~500M PACER/RECAP objects
 - **Python SDK:** `pip install courtlistener-api-client`
-- **Existing MCP server:** `courtlistener-mcp` (GitHub) already implements caching and rate limiting
+- **Existing MCP server:** `courtlistener-mcp` (caching + rate limiting)
 
 ### GovInfo (US Federal Statutes, Regulations, Federal Register)
 
 - **API:** `https://api.govinfo.gov/`
 - **Auth:** API key from api.data.gov (free)
-- **Rate limit:** 36,000 requests/hour, 40 requests/second
+- **Rate limit:** 36,000 requests/hour
 - **Key collections:** USCODE, CFR, FR, BILLS, PLAW, USCOURTS
-- **Key endpoints:**
-  - `POST /search` — full search with sort by score, date, title
-  - `GET /packages/{id}/summary` — metadata with download links
-  - `GET /packages/{id}/granules` — sub-document components
-- **Content formats:** txt, xml, pdf, MODS metadata
-- **Note:** GovInfo has an MCP server in public preview
+- **Endpoints:** `POST /search`, `GET /packages/{id}/summary`, `GET /packages/{id}/granules`
+- **Formats:** txt, xml, pdf, MODS metadata
 
 ### BOE (Spain — Legislation)
 
 - **API:** `https://www.boe.es/datosabiertos/api/`
-- **Auth:** None (open access)
-- **Rate limit:** Undocumented (open access, likely generous)
-- **Key endpoints:**
-  - `/legislacion-consolidada` — search norms with date/text filters
-  - `/legislacion-consolidada/id/{id}/texto` — full consolidated text
-  - `/legislacion-consolidada/id/{id}/texto/bloque/{id_bloque}` — **block-level text access** (enables precise section retrieval)
-  - `/legislacion-consolidada/id/{id}/metadatos` — ELI metadata for cross-EU normalization
-- **Response formats:** XML (default), JSON (search/metadata)
-- **Parsing:** Canary (GitHub) parses BOE XML into hierarchical AST (libro → titulo → capitulo → seccion → articulo → parrafo)
+- **Auth:** None
+- **Endpoints:** `/legislacion-consolidada` (search), `/legislacion-consolidada/id/{id}/texto` (full), `/legislacion-consolidada/id/{id}/texto/bloque/{id_bloque}` (block-level), `/legislacion-consolidada/id/{id}/metadatos` (ELI metadata)
+- **Formats:** XML default, JSON for search/metadata
+- **Parsing:** Canary parses BOE XML into hierarchical AST
 
 ### EUR-Lex (EU Overlay)
 
 - **API:** CELLAR SPARQL endpoint
-- **Auth:** None
 - **Constraints:** 60s query timeout, <5 concurrent connections per IP
-- **Python package:** `pip install eurlex`
-- **Use for:** EU regulations and directives that overlay Spanish domestic law
+- **Python:** `pip install eurlex`
 
 ### Spain Case Law (CENDOJ) — v1 Workaround
 
-CENDOJ reuse terms are unclear for automation. **v1 approach:** support manual upload of case PDFs the user obtains themselves. Extract metadata (court, date, parties, ECLI) on ingest using `parse_ecli`. Revisit automation in a later version after confirming compliance.
+CENDOJ reuse terms are unclear for automation. **v1:** support manual upload of case PDFs the user obtains. Extract metadata (court, date, parties, ECLI) on ingest using `parse_ecli`. Revisit automation after legal review.
 
 ### Controlled Web Search
 
-- Agent proposes search queries; user approves before execution
-- Results ingested only from a configurable allowlist of trusted domains
-- Each web fetch stored with URL, fetch date, and domain in `documents` table
+Agent proposes queries; user approves; results ingested only from a configurable allowlist. Each fetch stored with URL, fetch date, domain.
 
 ### Caching and Resilience
 
-- **Cache:** diskcache (SQLite-backed, thread-safe, persists across restarts)
-  - Case law: 30-day TTL
-  - Search results: 10-minute TTL
-  - Legislation: 7-day TTL
-- **Retry:** tenacity with exponential backoff (min 2s, max 60s, 5 attempts)
-- **Pagination:** cursor-based for CourtListener, `offsetMark` for GovInfo, `offset/limit` for BOE
+- **Cache:** diskcache (SQLite-backed). Case law: 30-day TTL. Search: 10-min. Legislation: 7-day.
+- **Retry:** tenacity, exponential backoff (min 2s, max 60s, 5 attempts).
+- **Pagination:** cursor-based for CourtListener, `offsetMark` for GovInfo, `offset/limit` for BOE.
 
 ---
 
 ## Citation Verification Pipeline
 
-Every citation in agent output is verified before being presented to the user.
+Every citation in agent output is verified before being shown. Multiple layers of defense, ordered cheapest-first.
 
 ```
-LLM generates response with structured output (tool_use)
+LLM generates response (Anthropic Messages API)
   │
-  ├─► Extract citations via eyecite
-  │     Recognizes: full case cites, short form, supra, id., statutory cites
-  │     Resolves short/supra/id to their full antecedents
+  ├─► Layer 0: Anthropic Citations feature
+  │     Set citations: {enabled: true} on document blocks. Response interleaves
+  │     text with cited_text spans + document_index + char/page/block locations.
+  │     cited_text does NOT count toward output tokens.
+  │     Strongest first line of defense — pre-verified spans into the matter
+  │     corpus, returned as part of the generation contract.
+  │     ⚠ Mutually exclusive with output_config.format. Calls needing both:
+  │       use citations + strict-schema tool with tool_choice instead.
   │
-  ├─► Verify against CourtListener Citation Lookup API
-  │     POST text blob → returns normalized citations with status codes
-  │     Flag: 404 (not in DB), 400 (invalid reporter), 300 (ambiguous)
+  ├─► Layer 1: Extract external citations via eyecite
+  │     Recognizes US case cites, short form, supra, id., statutory cites
+  │     Resolves short/supra/id to antecedents
   │
-  ├─► Verify chunk-ID references exist in retrieval results
-  │     Structured output forces the LLM to cite specific chunk IDs
-  │     Reject any chunk ID not in the retrieval set
+  ├─► Layer 2: Verify against CourtListener Citation Lookup API
+  │     POST text → normalized citations + status codes (404/400/300)
   │
-  ├─► NLI entailment check (separate LLM call)
-  │     For each (claim, cited passage) pair:
-  │     "Does passage X actually support claim Y?"
-  │     Flag claims where entailment fails
+  ├─► Layer 3: Verify chunk-ID references exist in retrieval results
+  │     Structured output forces the LLM to cite specific chunk IDs.
+  │     Reject any chunk ID not in the retrieval set.
+  │
+  ├─► Layer 4: Local NLI / faithfulness check (Bespoke-MiniCheck-7B)
+  │     For each (claim, cited passage): does the passage entail the claim?
+  │     Bespoke-MiniCheck-7B (~4 GB quantized, CPU-okay) outperforms
+  │     prompt-based "does X support Y" by a wide margin in 2025-2026
+  │     benchmarks and is much cheaper than another LLM call.
+  │     MiniCheck-Flan-T5-Large for very low-resource environments.
   │
   └─► Final output
         ✓ Verified citations presented normally
@@ -365,36 +710,31 @@ LLM generates response with structured output (tool_use)
 
 ### Spanish/EU Citation Handling
 
-- Use `parse_ecli` for ECLI identifier parsing
-- BOE legislation cited by ELI identifier where available
+- `parse_ecli` for ECLI identifiers
+- BOE legislation cited by ELI where available
 - Manual verification against BOE API for Spanish statutes
 
 ---
 
 ## Clarification Ledger
 
-### Research Brief Schema
+The agent maintains a structured ledger of open questions to the user. Clarifications are surfaced in three places:
 
-Before beginning research, the agent assesses whether it has sufficient context. The research brief defines the minimum required fields:
+1. **During timeline review** — date conflicts, missing actors, ambiguous descriptions.
+2. **During issue spotting** — when an event implicates an issue but key facts (governing law, jurisdiction, contract terms) are missing.
+3. **During research** — when retrieval reveals a fork in legal theory and the agent cannot resolve without more facts.
 
-| Field | Required? | Example |
-|-------|-----------|---------|
-| Jurisdiction(s) | Yes | US federal, Delaware, Spain |
-| Legal issue | Yes | Employment non-compete enforceability |
-| Parties | Recommended | Employer (DE corp), Employee (remote from Spain) |
-| Timeline | Recommended | Contract signed 2023-06, termination 2025-01 |
-| Governing law clause | If exists | Contract specifies Delaware law |
-| Procedural posture | If litigation | Pre-filing investigation |
-| Specific question | Yes | Can the non-compete be enforced against the employee in Spain? |
+### Standard Required Fields
 
-### Flow
+| Field | When Needed |
+|-------|-------------|
+| Jurisdiction(s) | Always |
+| Governing law clause | If contract/agreement involved |
+| Procedural posture | If litigation or imminent litigation |
+| Specific question | Per issue and per `ask` |
+| Forum / arbitration | If dispute resolution implicated |
 
-1. User submits a query via `ask` command
-2. Agent maps query against the research brief schema
-3. If 2+ required/recommended fields are missing or ambiguous: ask up to 3 clarifying questions before proceeding
-4. Store completed brief in the `clarifications` table
-5. On subsequent queries in the same matter, pre-fill from existing clarifications
-6. If retrieved documents reveal conflicting possibilities (e.g., results spanning multiple legal theories), surface the ambiguity rather than choosing one
+If 2+ required fields are missing or ambiguous on a given issue, the agent asks up to 3 clarifying questions before proceeding. Answers are stored in `clarifications` and pre-fill subsequent issues in the same matter.
 
 ---
 
@@ -402,13 +742,14 @@ Before beginning research, the agent assesses whether it has sufficient context.
 
 ### Cloud LLM Calls
 
-- **Default:** Presidio-based PII detection runs on all text before it is sent to a cloud LLM
-- **Redaction mode (`--redact`):** Replace detected entities with consistent placeholders (`PARTY_A`, `DATE_1`, `AMOUNT_1`). Maintain a session-only mapping table (never persisted to disk). Deanonymize the LLM response before displaying.
+- **Default:** Presidio-based PII detection runs on text before it is sent to a cloud LLM.
+- **Redaction mode (`--redact`):** Replace detected entities with consistent placeholders (`PARTY_A`, `DATE_1`, `AMOUNT_1`). Session-only mapping table (never persisted). Deanonymize the LLM response before display.
 - **Local mode (`--local`):** Route all LLM calls through Ollama. No data leaves the machine. Lower quality but maximum privacy.
 
 ### What Presidio Catches
 
-Standard PII (names, addresses, SSNs, etc.) plus custom recognizers for:
+Standard PII (names, addresses, SSNs) plus custom recognizers for:
+
 - Case/docket numbers
 - Client matter IDs
 - Bar numbers
@@ -416,57 +757,67 @@ Standard PII (names, addresses, SSNs, etc.) plus custom recognizers for:
 
 ### Data at Rest
 
-- All matter data stored under `~/.legal-agent/matters/` with filesystem permissions
-- No telemetry, no cloud sync, no analytics
-- Export is explicit and user-initiated
+- All matter data under `~/.legal-agent/matters/` with filesystem permissions.
+- No telemetry, no cloud sync, no analytics.
+- Export is explicit and user-initiated.
 
 ---
 
-## Agent Orchestration
+## Agent Tools
 
-### Pattern: Plan-then-Execute with Tool-Calling Loop
+The agents use Claude's native tool-calling. v1 has no orchestration framework; if complexity grows, migrate to LangGraph.
 
-The agent uses Claude's native tool-calling (no framework required for v1). If orchestration complexity grows, migrate to LangGraph.
+### Intake & Timeline Tools
 
-### Agent Loop
+| Tool | Purpose |
+|------|---------|
+| `extract_events_from_chunk` | LLM extracts dated event candidates from a chunk |
+| `add_event` | Insert an event with mandatory source anchoring |
+| `merge_events` | Merge duplicate event candidates from multiple sources |
+| `confirm_event` | Mark an event `confirmed_by_user = 1` |
+| `lock_timeline` | Sets `matter.timeline_locked_at` |
+| `list_timeline` | Returns events in date order with sources |
 
-```
-1. RECEIVE query from user
-2. ASSESS research brief completeness
-   → If insufficient: ask clarifying questions, return to 1
-3. DECOMPOSE query into sub-problems
-   e.g., "Is this non-compete enforceable?" →
-     a. "What is the current Delaware law on non-compete enforceability?"
-     b. "Does Spanish labor law override foreign non-compete clauses?"
-     c. "Are there EU directives that affect this?"
-4. For each sub-problem:
-   a. RETRIEVE via hybrid search (BM25 + vector + RRF)
-   b. ASSESS sufficiency of retrieved results
-      → If insufficient: refine query, fetch from authority connectors, re-retrieve
-   c. EXTRACT relevant holdings, rules, and reasoning from top-k chunks
-5. SYNTHESIZE findings across sub-problems
-   → Identify conflicts between jurisdictions
-   → Flag unresolved assumptions
-6. GENERATE research memo with structured output (tool_use)
-   → Force citation of specific chunk IDs for every claim
-7. VERIFY all citations (eyecite → CourtListener → NLI check)
-8. PRESENT memo with verified citations, flagged uncertainties, and disclaimer
-```
+### Party Tools
 
-### Tools Available to the Agent
+| Tool | Purpose |
+|------|---------|
+| `extract_parties` | NER + LLM produce candidate parties from documents |
+| `cluster_aliases` | Merge name variants |
+| `register_party` | Insert a confirmed party |
+| `set_representing_party` | Designate the representing party (idempotent; flips others to 0) |
+| `list_parties` | Return parties with roles and representing flag |
+
+### Issue Tools
+
+| Tool | Purpose |
+|------|---------|
+| `spot_issues_for_event` | Per-event LLM call, returns candidate issues |
+| `consolidate_issues` | Merge cross-event issues |
+| `register_issue` | Insert a confirmed issue |
+| `update_issue_priority` | Reorder by representing-party impact |
+| `mark_issue_stale` | Triggered automatically by timeline/party changes |
+
+### Research Tools
 
 | Tool | Purpose |
 |------|---------|
 | `search_matter` | Hybrid retrieval over the current matter's documents |
-| `search_courtlistener` | Query CourtListener API |
-| `search_govinfo` | Query GovInfo API |
-| `search_boe` | Query BOE API |
+| `search_courtlistener` | Query CourtListener |
+| `search_govinfo` | Query GovInfo |
+| `search_boe` | Query BOE |
 | `search_eurlex` | Query EUR-Lex SPARQL |
 | `search_web` | Propose web search (user-approved) |
 | `verify_citation` | Check citation against CourtListener |
-| `ask_clarification` | Request missing information from user |
 | `read_document` | Read a specific chunk or document by ID |
-| `list_facts` | Retrieve the matter's fact profile |
+
+### Brief & Ask Tools
+
+| Tool | Purpose |
+|------|---------|
+| `generate_standing_brief` | Synthesize timeline + issues + research into a posture-framed brief |
+| `ask_clarification` | Request missing information from user |
+| `list_facts` | Retrieve free-form facts |
 | `list_open_questions` | Check the clarification ledger |
 
 ---
@@ -478,19 +829,25 @@ The agent uses Claude's native tool-calling (no framework required for v1). If o
 | Package | Purpose |
 |---------|---------|
 | typer | CLI framework |
+| rich | Terminal formatting |
 | sqlite3 (stdlib) | Database |
 | sqlite-vec | Vector search |
-| voyageai | Embedding API (voyage-law-2) |
-| anthropic | LLM API (Claude) |
+| pydantic | Tool-call schemas + validation |
+| voyageai | Embedding API (voyage-3-large) |
+| anthropic | LLM API (Claude); Files API, Citations, prompt caching, vision, batch |
 | eyecite | US legal citation extraction and resolution |
-| pdfplumber | PDF parsing |
-| beautifulsoup4 | HTML parsing |
-| httpx | Async HTTP client for API connectors |
+| PyMuPDF + pymupdf4llm | Born-digital PDF parsing → byte-anchored Markdown |
+| marker-pdf | Scanned / photographed PDFs (layout + OCR + tables) |
+| docling | .docx and (alternative) PDF parsing → unified Markdown schema |
+| beautifulsoup4 + readability-lxml | HTML parsing + boilerplate stripping |
+| talon | Email quote/signature stripping |
+| Pillow | Image handling (preprocessing, format normalization, fixture rendering) |
+| httpx | Async HTTP client for connectors |
 | diskcache | SQLite-backed response caching |
 | tenacity | Retry with exponential backoff |
-| presidio-analyzer | PII detection |
-| presidio-anonymizer | PII redaction |
-| rich | Terminal formatting for memos and search results |
+| presidio-analyzer / -anonymizer | PII detection + redaction |
+| spacy + en_core_web_lg | NER (parties, dates) |
+| dateparser | Free-text date parsing for event extraction |
 
 ### Optional
 
@@ -498,9 +855,13 @@ The agent uses Claude's native tool-calling (no framework required for v1). If o
 |---------|---------|
 | parse-ecli | ECLI identifier parsing (Spanish/EU) |
 | eurlex | EUR-Lex SPARQL client |
+| surya-ocr | Local OCR fallback for image extraction (replaces Tesseract) |
+| bespoke-minicheck (HF weights) | Local NLI / faithfulness verification of cited claims |
+| sentence-transformers + BGE-M3 | Local embedding fallback for `--local` mode |
 | ollama | Local LLM fallback |
-| sentence-transformers | Local embedding fallback |
-| spacy + en_core_web_lg | NER model for Presidio |
+| cohere | Cloud reranker (Cohere Rerank 3.5) |
+| FlagEmbedding (BGE-reranker-v2-m3) | Local reranker |
+| promptfoo | Prompt + retrieval regression evals |
 
 ---
 
@@ -512,24 +873,55 @@ legal-agent matter list
 legal-agent matter switch <id>
 legal-agent matter export <id>
 
-legal-agent ingest upload ./contract.pdf
-legal-agent ingest email                    # paste email thread interactively
-legal-agent ingest text "Employee was terminated on Jan 15, 2025..."
-legal-agent ingest fetch --source courtlistener --query "Delaware non-compete"
+# Step 1: Intake (user evidence)
+legal-agent intake upload ./contract.pdf
+legal-agent intake upload ./whatsapp-thread.png   # image → vision extraction
+legal-agent intake upload ./contract-photo.jpg
+legal-agent intake email                      # paste email thread interactively
+legal-agent intake text "Employee was terminated on Jan 15, 2025..."
 
+# Step 2: Timeline
+legal-agent timeline build                    # extract candidates from current corpus
+legal-agent timeline review                   # interactive confirm/edit/merge/discard
+legal-agent timeline show
+legal-agent timeline lock
+
+# Step 3: Parties
+legal-agent parties review                    # confirm canonical names + roles
+legal-agent parties represent <id>            # designate representing party
+legal-agent parties list
+
+# Step 4: Issues
+legal-agent issues spot                       # run spotting over locked timeline
+legal-agent issues review                     # confirm/edit/prioritize
+legal-agent issues list
+
+# Step 5: Authority fetches (manual or agent-driven)
+legal-agent ingest fetch --source courtlistener --query "Delaware non-compete"
+legal-agent ingest fetch --source boe --query "no competencia post-contractual"
+
+# Step 6: Per-issue research
+legal-agent issues research --all             # research every open issue in priority order
+legal-agent issues research <id>              # one issue
+
+# Step 7: Standing brief
+legal-agent brief generate
+legal-agent brief show
+legal-agent brief export --format markdown
+
+# Follow-up
+legal-agent ask "Can the non-compete be enforced against an employee in Spain?"
+legal-agent ask --redact "What are the tax implications for PARTY_A?"
+legal-agent ask --local "Summarize the key contract terms"
+
+# Auxiliaries
 legal-agent search "non-compete enforceability Delaware"
 legal-agent search --jurisdiction us-de --type authority "consideration requirement"
-
-legal-agent ask "Can the non-compete be enforced against an employee working remotely from Spain?"
-legal-agent ask --redact "What are the tax implications for PARTY_A?"
-legal-agent ask --local "Summarize the key contract terms"      # Ollama, no cloud calls
-
 legal-agent memo list
 legal-agent memo show <id>
 legal-agent memo export <id> --format markdown
-
 legal-agent facts list
-legal-agent facts add --category issue "Whether Spanish labor law overrides Delaware choice-of-law"
+legal-agent facts add --category governing_law "Contract specifies Delaware law"
 legal-agent clarifications list
 ```
 
@@ -537,70 +929,107 @@ legal-agent clarifications list
 
 ## Milestones
 
-### 1. Matter Shell and Storage
+### 1. Matter Shell, Intake, and Storage
 
 - [ ] Scaffold Python package with pyproject.toml
-- [ ] Implement Typer CLI with `matter` subcommands (create, list, switch, export)
-- [ ] Create SQLite schema (all tables above)
-- [ ] Implement `facts` commands (add, list, update)
-- [ ] Set up filesystem layout (`~/.legal-agent/matters/{id}/`)
-- [ ] Basic configuration (API keys, model preferences, default jurisdiction)
+- [ ] Typer CLI with `matter` subcommands (create, list, switch, export)
+- [ ] SQLite schema (all tables above)
+- [ ] Filesystem layout (`~/.legal-agent/matters/{id}/`)
+- [ ] `intake upload`, `intake email`, `intake text` commands
+- [ ] Basic configuration (API keys, model preferences)
 
-### 2. Ingestion, Retrieval, and Evaluation Foundation
+### 2. Ingestion and Retrieval Foundation
 
-- [ ] PDF, HTML, plain text, and email thread parsers
+- [ ] PDF, HTML, plain text, email thread, and image parsers
+- [ ] Vision-based image extraction via Claude (chat-screenshot transcript prompt; document-photo layout-preserving prompt); originals preserved
 - [ ] Section-aware chunking (512-token, hierarchical, overlap)
-- [ ] Summary-Augmented Chunking (SAC) — document-level summary prefix
-- [ ] FTS5 indexing for BM25 search
-- [ ] sqlite-vec embedding and indexing (voyage-law-2)
+- [ ] SAC (document-level summary prefix)
+- [ ] FTS5 indexing for BM25
+- [ ] sqlite-vec embedding and indexing (voyage-3-large; BGE-M3 fallback for `--local`)
 - [ ] Hybrid retrieval with RRF fusion
 - [ ] `search` command (working before any generative features)
-- [ ] **Evaluation fixtures from day one:** retrieval precision tests, citation-span matching (LegalBench-RAG pattern), three-way decomposition (correctness / groundedness / retrieval accuracy)
+- [ ] **Evaluation fixtures from day one** — retrieval precision, citation-span matching, three-way decomposition (correctness / groundedness / retrieval accuracy). Initial fixture: `tests/fixtures/matters/pereira-volnyx/` covers text/email/markdown/PNG/JPG with date conflicts, single-source events, fictitious citation, and footnote-with-parent.
 
-### 3. Authority Connectors
+### 3. Timeline Construction
+
+- [ ] Event extractor (per-chunk LLM with structured output)
+- [ ] Date normalization (dateparser + ISO 8601 + precision)
+- [ ] Source-anchor enforcement (reject events with no source and no rationale)
+- [ ] Cross-document deduplication and merge
+- [ ] `timeline build`, `timeline review`, `timeline show`, `timeline lock`
+- [ ] Append-after-lock detection → mark dependent issues stale
+- [ ] Eval: timeline accuracy on labeled fixtures (event recall, date precision, source attribution)
+
+### 4. Parties and Representing-Party Model
+
+- [ ] Party extractor (NER + LLM)
+- [ ] Alias clustering
+- [ ] `parties review`, `parties represent`, `parties list`
+- [ ] Posture-framing utility (rewrites questions from representing party's view)
+
+### 5. Issue Spotting
+
+- [ ] Per-event spotter (LLM with structured output)
+- [ ] Cross-event consolidation
+- [ ] `issues spot`, `issues review`, `issues list`
+- [ ] Priority scoring (SOL, exposure, dispositive, novelty)
+- [ ] Eval: issue recall on labeled fixtures, posture-framing correctness
+
+### 6. Authority Connectors
 
 - [ ] CourtListener connector (search, opinions, citation lookup)
-- [ ] GovInfo connector (USCODE, CFR, FR search and retrieval)
-- [ ] BOE connector (legislation search, block-level text retrieval)
-- [ ] EUR-Lex connector (SPARQL queries for EU overlay)
-- [ ] Caching layer (diskcache with tiered TTLs)
-- [ ] Retry layer (tenacity with exponential backoff)
-- [ ] `ingest fetch` command for pulling authorities
-- [ ] Citation verification wired into CI (CourtListener Citation Lookup)
+- [ ] GovInfo connector (USCODE, CFR, FR)
+- [ ] BOE connector (legislation, block-level retrieval)
+- [ ] EUR-Lex connector (SPARQL)
+- [ ] Caching (diskcache, tiered TTLs)
+- [ ] Retry (tenacity, exponential backoff)
+- [ ] `ingest fetch` command
+- [ ] Citation verification wired into CI
 
-### 4. Citation-Grounded Research Agent
+### 7. Per-Issue Research Agent
 
-- [ ] Agent loop with query decomposition and iterative retrieval
-- [ ] Clarification ledger (research brief schema, missing-field detection)
+- [ ] Research loop (assess sufficiency → retrieve → extract → synthesize)
 - [ ] Structured output via Claude tool_use (forced chunk-ID citations)
 - [ ] Citation verification pipeline (eyecite → CourtListener → NLI)
-- [ ] `ask` command with citation-backed responses
-- [ ] `memo` commands (list, show, export)
-- [ ] PIIRedactor integration (Presidio, `--redact` flag)
-- [ ] `--local` mode via Ollama
+- [ ] `issues research --all` and `issues research <id>`
+- [ ] Memo storage linked to issues
 
-### 5. Quality, Safety, and Polish
+### 8. Standing Brief
 
-- [ ] Expand evaluation: ambiguity detection tests, unsupported-claim refusal tests
-- [ ] Standard disclaimer surface on all memos
+- [ ] Brief generator (timeline + issues + research → posture-framed)
+- [ ] Citation rejection on missing-citation claims
+- [ ] `brief generate`, `brief show`, `brief export`
+- [ ] Regeneration + supersedes chain on material change
+
+### 9. Follow-up Mode and Polish
+
+- [ ] `ask` over populated state (matter must be in "post-brief" state)
+- [ ] `--redact` (Presidio) and `--local` (Ollama) modes
+- [ ] Cross-encoder reranking (optional, measured)
+- [ ] Controlled web search (allowlisted domains, user approval)
+- [ ] Expand evaluation: ambiguity detection, unsupported-claim refusal
+- [ ] Standard disclaimer surface on every memo and brief
 - [ ] Output labeling (AI-generated, citations verified/unverified)
-- [ ] Cross-encoder reranking (optional, measure impact on retrieval precision)
-- [ ] Controlled web search (allowlisted domains, user approval flow)
 - [ ] Documentation and usage guide
 
 ---
 
 ## Validation Criteria
 
-- Given one matter, you can ingest a narrative, several uploaded docs, and pasted email text.
+- Given one matter, the user can ingest free text, uploaded documents (PDF, plain text, markdown), uploaded images (chat screenshots, phone photos of contracts), and pasted email threads via `intake`.
 - `search` returns relevant results using hybrid BM25 + vector retrieval before any generative features exist.
-- The tool can fetch at least a small authoritative corpus for US federal, Delaware, and Spain.
-- A question returns either a citation-backed answer or an explicit "insufficient support" response with suggestions for what to search next.
-- Every citation in a memo is verified (eyecite + CourtListener lookup at minimum).
-- The system asks clarifying questions when jurisdiction, timeline, or legal posture is materially missing.
-- Every generated memo traces back to matter evidence and authority documents stored locally.
-- `--redact` mode strips PII before cloud LLM calls and restores it in the response.
-- `--local` mode completes a query without any network calls to LLM providers.
+- `timeline build` produces a draft timeline with every event source-anchored to a specific chunk + offset.
+- `timeline review` lets the user confirm/edit/merge/discard, and `timeline lock` gates downstream stages.
+- `parties review` and `parties represent` produce exactly one designated representing party.
+- `issues spot` produces a prioritized list of issues, each tied to a triggering event and framed from the representing party's posture.
+- The tool can fetch a small authoritative corpus for US federal, Delaware, and Spain.
+- `issues research` produces verified-citation memos or marks issues `unresolvable` with explicit "what's missing."
+- Every citation in a memo is verified (eyecite + CourtListener at minimum).
+- `brief generate` produces a standing brief with no uncited claims, written from the representing party's posture.
+- Switching the representing party marks dependent state stale and supersedes the prior brief.
+- `ask` is gated until the matter has a locked timeline, a representing party, and at least one researched issue (or an explicit override).
+- `--redact` strips PII before cloud LLM calls and restores it in the response.
+- `--local` completes a query without any network calls to LLM providers.
 
 ---
 
@@ -608,13 +1037,17 @@ legal-agent clarifications list
 
 | Risk | Mitigation |
 |------|-----------|
-| Spain case law (CENDOJ) automation may violate reuse terms | v1: manual upload only; revisit after legal review of terms |
+| Bad event extraction propagates to bad issues and bad brief | Mandatory user review/confirm/lock; source-anchor required; date conflicts surfaced not auto-resolved |
+| Posture-framing introduces bias / omits adverse facts | Brief generator must include an "exposure and leverage" section listing adverse facts; refuse to omit known weaknesses |
+| Timeline drift after additional evidence is added | Append-after-lock marks dependent issues `stale = 1`; brief regeneration required before `ask` proceeds |
+| Spain case law (CENDOJ) automation may violate reuse terms | v1: manual upload only; revisit after legal review |
 | Uneven free coverage for non-Delaware US state law | Document coverage gaps; allow user to manually supplement |
 | Agent sounds confident without sufficient support | Strict evidence policy: refuse unsupported conclusions, flag assumptions, require verified citations |
-| Embedding model quality caps retrieval ceiling | Use voyage-law-2 (legal-specific, 90% retrieval accuracy); evaluate against general-purpose models on your corpus |
-| Context window limits for multi-document synthesis | Map-reduce pattern for cross-document analysis; iterative refinement for single long documents |
-| PII leakage in cloud LLM calls | Presidio redaction by default; `--local` mode for maximum sensitivity |
-| Rate limiting on free-tier APIs | diskcache with appropriate TTLs; tenacity retry; respect rate headers |
+| Embedding model quality caps retrieval ceiling | Use voyage-3-large (verify current pricing / deprecation status of voyage-law-2 against Voyage's docs); BGE-M3 as local fallback; evaluate against general-purpose models on your corpus |
+| Anthropic Citations + structured outputs are mutually exclusive | Calls needing both must use Citations + strict-schema tool (`tool_choice`) instead of `output_config.format`. Encode this in the tool-contract layer from day one. |
+| Context window limits for multi-document synthesis | Map-reduce pattern; iterative refinement |
+| PII leakage in cloud LLM calls | Presidio redaction by default; `--local` for maximum sensitivity |
+| Rate limiting on free-tier APIs | diskcache; tenacity retry; respect rate headers |
 
 ---
 
@@ -625,7 +1058,7 @@ legal-agent clarifications list
 - [courtlistener-mcp](https://github.com/blakeox/courtlistener-mcp) — MCP server for CourtListener
 - [Legal RAG Bench](https://arxiv.org/abs/2408.10343) — retrieval evaluation benchmark
 - [L-MARS](https://arxiv.org/abs/2509.00761) — multi-agent legal research (96% accuracy)
-- [Stanford Legal RAG Hallucinations Study](https://dho.stanford.edu/wp-content/uploads/Legal_RAG_Hallucinations.pdf) — 17-33% hallucination in commercial tools
+- [Stanford Legal RAG Hallucinations Study](https://dho.stanford.edu/wp-content/uploads/Legal_RAG_Hallucinations.pdf) — 17–33% hallucination in commercial tools
 - [sqlite-vec hybrid search patterns](https://alexgarcia.xyz/blog/) — RRF fusion SQL
 - [Canary](https://github.com/hadronomy/canary) — BOE XML parser
 - [Microsoft Presidio](https://github.com/microsoft/presidio) — PII detection and redaction

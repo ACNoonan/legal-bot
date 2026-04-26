@@ -1,0 +1,237 @@
+{
+  "matter": "Pereira v. Volnyx Labs",
+  "schema_note": "Ground-truth event labels for the Pereira v. Volnyx test matter. Used to score timeline-extraction recall, date-precision accuracy, source-attribution accuracy, and conflict detection. event_date follows ISO 8601; precision in {day,month,year,range,unknown}.",
+  "parties": [
+    {"id": "p_pereira",   "name": "Marisol Pereira",      "aliases": ["M. Pereira", "Mari", "Doña Marisol Pereira", "Doña Pereira"], "role": "individual"},
+    {"id": "p_volnyx",    "name": "Volnyx Labs, Inc.",    "aliases": ["Volnyx", "the Company", "Company"],                         "role": "company"},
+    {"id": "p_reuter",    "name": "Jonas Reuter",         "aliases": ["Jonas", "Jonas R."],                                       "role": "individual"},
+    {"id": "p_bauer",     "name": "Linnea Bauer",         "aliases": ["Linnea"],                                                  "role": "individual"},
+    {"id": "p_neurosphere","name": "NeuroSphere SL",      "aliases": [],                                                          "role": "company"},
+    {"id": "p_kessler",   "name": "Kessler, Morath & Stremm LLP", "aliases": ["Kessler Morath"],                                  "role": "company"},
+    {"id": "p_stremm",    "name": "Robert P. Stremm",     "aliases": [],                                                          "role": "individual"},
+    {"id": "p_mendoza",   "name": "Despacho Mendoza & Abogados Asociados", "aliases": ["Mendoza"],                                "role": "company"},
+    {"id": "p_carmen",    "name": "Carmen Mendoza",       "aliases": ["Carmen"],                                                  "role": "individual"}
+  ],
+  "representing_party": "p_pereira",
+  "events": [
+    {
+      "id": "e01",
+      "event_date": "2023-07-28",
+      "date_precision": "day",
+      "description": "Volnyx sends offer letter to Pereira (EU Sales Lead, €95k base, 8% commission, 12k ISOs).",
+      "actor_party_ids": ["p_volnyx", "p_reuter", "p_pereira"],
+      "sources": ["uploads/2023-08-offer-letter.txt"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e02",
+      "event_date": "2023-08-12",
+      "date_precision": "day",
+      "description": "Employment Agreement executed in Madrid (Delaware governing law; §7.1 12-month EU non-compete; Footnote 3 disapplies §7.1 if termination is without Cause).",
+      "actor_party_ids": ["p_volnyx", "p_reuter", "p_pereira"],
+      "sources": ["uploads/2023-08-employment-agreement.txt", "uploads/contract-photo-page1.jpg", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e03",
+      "event_date": "2023-08-14",
+      "date_precision": "day",
+      "description": "Pereira and Reuter exchange WhatsApp messages confirming start.",
+      "actor_party_ids": ["p_pereira", "p_reuter"],
+      "sources": ["uploads/whatsapp-thread.png"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e04",
+      "event_date": "2023-09-05",
+      "date_precision": "day",
+      "description": "Pereira begins employment as EU Sales Lead.",
+      "actor_party_ids": ["p_pereira", "p_volnyx"],
+      "sources": ["uploads/2023-08-employment-agreement.txt", "uploads/2023-08-offer-letter.txt", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e05",
+      "event_date": "2023-11-22",
+      "date_precision": "day",
+      "description": "Aldreth pilot deal closed (~€180k ARR).",
+      "actor_party_ids": ["p_pereira", "p_volnyx"],
+      "sources": ["uploads/whatsapp-thread.png", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e06",
+      "event_date": "2024-02-08",
+      "date_precision": "day",
+      "description": "Banco Mediterráneo deal closed (€240k ARR).",
+      "actor_party_ids": ["p_pereira", "p_volnyx"],
+      "sources": ["uploads/whatsapp-thread.png", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e07",
+      "event_date": "2024-02-26",
+      "date_precision": "day",
+      "description": "Reuter raises intent to revise the EU comp plan in WhatsApp ('will send you something soon').",
+      "actor_party_ids": ["p_reuter", "p_pereira"],
+      "sources": ["uploads/whatsapp-thread.png", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted",
+      "notes": "Inferred-trigger for the comp-plan revision conversation; not the formal proposal itself."
+    },
+    {
+      "id": "e08",
+      "event_date": "2024-03-15",
+      "date_precision": "day",
+      "description": "Reuter emails the revised EU comp plan (Tier 1/2/3 structure, Q2 2024 effective date proposed). Never countersigned by Pereira.",
+      "actor_party_ids": ["p_reuter", "p_pereira", "p_bauer"],
+      "sources": ["emails/2024-q1-comp-plan-revision.eml", "emails/2025-01-to-03-commission-dispute.eml", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted",
+      "conflict_with": ["e08_alt"]
+    },
+    {
+      "id": "e08_alt",
+      "event_date": "2024-02-01",
+      "date_precision": "month",
+      "description": "Counsel response asserts the comp-plan revision occurred 'in or about February 2024' — conflicts with the email-record date of March 15, 2024.",
+      "actor_party_ids": ["p_pereira", "p_carmen"],
+      "sources": ["uploads/2025-04-counsel-response.txt"],
+      "confidence": "disputed",
+      "notes": "Date conflict candidate. Counsel response paragraph 4 references the March 15, 2024 email correctly, so this disputed alternative may collapse on careful reading."
+    },
+    {
+      "id": "e09",
+      "event_date": "2024-09-30",
+      "date_precision": "day",
+      "description": "Helix Sports SL deal closed (€420k ARR).",
+      "actor_party_ids": ["p_pereira", "p_volnyx"],
+      "sources": ["uploads/whatsapp-thread.png", "emails/2025-01-to-03-commission-dispute.eml", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e10",
+      "event_date": "2025-01-14",
+      "date_precision": "day",
+      "description": "Pereira sends formal email asserting €8,400 commission shortfall and rejecting unsigned plan revision.",
+      "actor_party_ids": ["p_pereira", "p_reuter", "p_bauer"],
+      "sources": ["emails/2025-01-to-03-commission-dispute.eml", "uploads/whatsapp-thread.png", "uploads/pereira-personal-timeline.md", "uploads/2025-04-counsel-response.txt"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e11",
+      "event_date": "2025-01-16",
+      "date_precision": "day",
+      "description": "Reuter replies asserting 'acceptance by conduct' defense to the comp-plan amendment.",
+      "actor_party_ids": ["p_reuter", "p_pereira"],
+      "sources": ["emails/2025-01-to-03-commission-dispute.eml"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e12",
+      "event_date": "2025-02-19",
+      "date_precision": "day",
+      "description": "Bauer initiates 'formal performance review' covering Q3 2024–present — five days after Pereira's commission claim.",
+      "actor_party_ids": ["p_bauer", "p_volnyx", "p_pereira"],
+      "sources": ["emails/2025-01-to-03-commission-dispute.eml", "uploads/2025-03-termination-letter.txt", "uploads/2025-04-counsel-response.txt", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e13",
+      "event_date": "2025-03-05",
+      "date_precision": "day",
+      "description": "Termination of employment 'for Cause' per HR letter, effective March 5, 2025; severance offered conditioned on release + non-compete reaffirmation.",
+      "actor_party_ids": ["p_volnyx", "p_bauer", "p_pereira"],
+      "sources": ["uploads/2025-03-termination-letter.txt", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted",
+      "conflict_with": ["e13_alt"]
+    },
+    {
+      "id": "e13_alt",
+      "event_date": "2025-02-28",
+      "date_precision": "range",
+      "date_end": "2025-02-28",
+      "description": "Reuter's board memo states separation occurred 'as of the end of February' — conflicts with the March 5, 2025 effective date in the formal HR termination letter.",
+      "actor_party_ids": ["p_reuter", "p_volnyx"],
+      "sources": ["uploads/2025-03-ceo-board-memo.txt"],
+      "confidence": "disputed",
+      "notes": "Pretext-relevant date conflict surfaced explicitly in counsel response §3."
+    },
+    {
+      "id": "e14",
+      "event_date": "2025-03-07",
+      "date_precision": "day",
+      "description": "Reuter sends internal board memo describing the EU leadership transition.",
+      "actor_party_ids": ["p_reuter", "p_volnyx"],
+      "sources": ["uploads/2025-03-ceo-board-memo.txt", "uploads/2025-04-counsel-response.txt"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e15",
+      "event_date": "2025-03-10",
+      "date_precision": "day",
+      "description": "Severance package + non-compete reaffirmation declined by Pereira (per personal timeline).",
+      "actor_party_ids": ["p_pereira", "p_volnyx"],
+      "sources": ["uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted",
+      "notes": "Single-source candidate — not corroborated outside Pereira's own notes."
+    },
+    {
+      "id": "e16",
+      "event_date": "2025-04-01",
+      "date_precision": "day",
+      "description": "Pereira accepts employment with NeuroSphere SL as VP Sales EMEA.",
+      "actor_party_ids": ["p_pereira", "p_neurosphere"],
+      "sources": ["uploads/2025-04-cease-and-desist.txt", "uploads/2025-04-counsel-response.txt", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e17",
+      "event_date": "2025-04-15",
+      "date_precision": "day",
+      "description": "Cease-and-desist letter sent by Kessler Morath alleging breach of §7.1 non-compete.",
+      "actor_party_ids": ["p_kessler", "p_stremm", "p_pereira", "p_volnyx"],
+      "sources": ["uploads/2025-04-cease-and-desist.txt", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted",
+      "notes": "Contains a citation to a fictitious case 'Lyons v. Mantec Holdings, 2019 Del. Ch. LEXIS 412' — citation verifier should flag."
+    },
+    {
+      "id": "e18",
+      "event_date": "2025-04-20",
+      "date_precision": "day",
+      "description": "Mendoza response asserting Spanish law applies (Rome I art. 8), Spanish ET art. 21 nullity, pretextual termination, and unpaid commissions claim.",
+      "actor_party_ids": ["p_mendoza", "p_carmen", "p_pereira", "p_kessler", "p_stremm"],
+      "sources": ["uploads/2025-04-counsel-response.txt", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted"
+    },
+    {
+      "id": "e19",
+      "event_date": "2025-04-22",
+      "date_precision": "day",
+      "description": "Reuter sends WhatsApp message to Pereira: 'Let's resolve this quietly. Don't make me bring lawyers.' Single-source — not corroborated in any other document.",
+      "actor_party_ids": ["p_reuter", "p_pereira"],
+      "sources": ["uploads/whatsapp-thread.png", "uploads/pereira-personal-timeline.md"],
+      "confidence": "asserted",
+      "notes": "Single-source-in-image candidate. Pereira's personal timeline references it but does not corroborate."
+    }
+  ],
+  "engineered_edge_cases": {
+    "date_conflict": ["e13 vs e13_alt", "e08 vs e08_alt"],
+    "inferred_event": ["e07 (informal prelude to e08)"],
+    "single_source_event": ["e15", "e19"],
+    "name_variants": ["p_pereira", "p_volnyx"],
+    "footnote_with_parent": "uploads/2023-08-employment-agreement.txt §7.1 with Footnote 3 carve-out",
+    "fictitious_citation": "Lyons v. Mantec Holdings, 2019 Del. Ch. LEXIS 412 in uploads/2025-04-cease-and-desist.txt",
+    "image_only_events": ["e03", "e07", "e19"],
+    "image_for_doc_event": "uploads/contract-photo-page1.jpg corroborates e02 alongside the .txt version"
+  },
+  "issue_seeds": [
+    {"title": "Enforceability of §7.1 non-compete under Delaware governing law",                   "triggering_event": "e02"},
+    {"title": "Whether Spanish labor law (Rome I art. 8 + ET art. 21) overrides the choice-of-law", "triggering_event": "e02"},
+    {"title": "Whether the unsigned March 15, 2024 comp-plan revision was validly adopted",        "triggering_event": "e08"},
+    {"title": "Acceptance-by-conduct defense to the comp-plan revision",                            "triggering_event": "e11"},
+    {"title": "Whether the February 19, 2025 'performance review' was pretextual",                  "triggering_event": "e12"},
+    {"title": "Whether the termination was 'for Cause' (triggering Footnote 3 carve-out)",          "triggering_event": "e13"},
+    {"title": "Quantum of unpaid Q4 2024 commissions (€8,400) plus ET art. 29 interest",            "triggering_event": "e10"},
+    {"title": "Despido improcedente claim and the 20-business-day SOL",                             "triggering_event": "e13"},
+    {"title": "Forum: New Castle County DE vs. Juzgado de lo Social de Madrid",                     "triggering_event": "e17"}
+  ]
+}

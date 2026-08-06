@@ -32,7 +32,7 @@ This section is a snapshot of where the implementation actually stands. The rest
 
 - Party extraction (M4)
 - Issue spotting (M5)
-- Source connectors / `ingest fetch` for CourtListener / GovInfo / BOE / EUR-Lex (M6)
+- Source connectors / `ingest fetch` for CourtListener, GovInfo, Federal Register, Congress.gov, SEC EDGAR, Regulations.gov, Delaware Code, BOE, EUR-Lex, and Spanish autonomous-region gazettes (M6)
 - Per-issue research with the full citation-verification pipeline (M7)
 - Standing brief generation (M8)
 - Follow-up `ask` mode + Presidio redaction + reranking + evals (M9)
@@ -248,7 +248,8 @@ CREATE TABLE documents (
     id                 TEXT PRIMARY KEY,
     matter_id          TEXT REFERENCES matter(id),
     doc_class          TEXT NOT NULL,    -- 'user_fact' | 'authority' | 'ai_output'
-    source_type        TEXT NOT NULL,    -- 'upload' | 'image_upload' | 'email_paste' | 'courtlistener' | 'govinfo' | 'boe' | 'eurlex' | 'web'
+    source_type        TEXT NOT NULL,    -- 'upload' | 'image_upload' | 'email_paste' | 'courtlistener' | 'govinfo' | 'fed_register' | 'congress' | 'edgar' | 'regulations_gov' | 'delcode' | 'boe' | 'eurlex' | 'spain_regional' | 'web'
+    source_subtype     TEXT,             -- regional/sub-source tag (e.g. 'dogc', 'boja', 'bopv', 'dogv', 'bocm', 'dog', 'boa', 'bon', 'borm') for spain_regional; 'cfr', 'uscode', 'fr' for govinfo; etc.
     raw_path           TEXT,             -- relative path under {matter_dir}/raw/
     fetch_url          TEXT,
     fetch_date         TEXT,
@@ -564,7 +565,7 @@ Query
 
 - `jurisdiction` (partition key — always filter first)
 - `doc_class` (user_fact vs authority)
-- `source_type` (courtlistener, govinfo, boe, etc.)
+- `source_type` (courtlistener, govinfo, fed_register, congress, edgar, regulations_gov, delcode, boe, eurlex, spain_regional, etc.) and `source_subtype` for regional/sub-collection tags
 - `decided_date` range
 - `court` level
 
@@ -601,7 +602,7 @@ Adopting these features is architectural — they shape how every LLM-touching s
 - **Managed Agents.** Our pipeline is code-orchestrated and stepwise (timeline → parties → issues → brief), not open-ended exploration. SQLite is our source of truth; we control the loop.
 - **Memory tool** (`memory_20250818`). We have SQLite with a structured schema — that's our memory. Don't bolt on Claude's filesystem-based memory.
 - **Computer use.**
-- **MCP servers.** CourtListener / GovInfo / BOE / EUR-Lex don't have first-party MCP servers, and rolling our own is more work than calling REST from a tool function.
+- **MCP servers.** None of the target sources (CourtListener, GovInfo, Federal Register, Congress.gov, SEC EDGAR, Regulations.gov, Delaware Code, BOE, Spanish regional gazettes, EUR-Lex) have first-party MCP servers, and rolling our own is more work than calling REST from a tool function.
 - **Web search / web fetch tools.** Defer; revisit only if corpus retrieval keeps missing in M9. The verified-citation pipeline gives stronger grounding than web search in any case.
 - The deprecated `output_format` parameter and `budget_tokens`. Use `output_config.format` and adaptive thinking instead.
 
@@ -637,6 +638,49 @@ The **Citations feature is incompatible with `output_config.format`** (structure
 - **Key collections:** USCODE, CFR, FR, BILLS, PLAW, USCOURTS
 - **Endpoints:** `POST /search`, `GET /packages/{id}/summary`, `GET /packages/{id}/granules`
 - **Formats:** txt, xml, pdf, MODS metadata
+- **Role:** primary authority retrieval. GovInfo is the canonical source for the U.S. Code, CFR, and the Federal Register; Congress.gov / Federal Register / EDGAR sit alongside as specialized overlays.
+
+### Federal Register (Live Rulemaking Overlay)
+
+- **API:** `https://www.federalregister.gov/api/v1/`
+- **Auth:** none, no key required
+- **Why both this and GovInfo's FR collection:** federalregister.gov has richer filtering (agency, doc type, comment-period status, executive order metadata) and same-day publication. GovInfo is the long-term canonical archive. v1 fetches "live" rulemaking via federalregister.gov and falls back to GovInfo FR packages for citation grounding.
+- **Endpoints:** `/documents`, `/documents/{document_number}`, `/agencies`, `/public-inspection-documents`, `/suggested_searches`
+- **Formats:** JSON, CSV; full-text via `body_html_url` / `raw_text_url`
+
+### Congress.gov (Live Legislative Tracking)
+
+- **API:** `https://api.congress.gov/v3/`
+- **Auth:** API key from api.data.gov (free)
+- **Rate limit:** 5,000 requests/hour
+- **Endpoints:** `/bill`, `/amendment`, `/committee-report`, `/communication`, `/nomination`, `/treaty`, `/member`, `/congress`, `/summaries`
+- **Formats:** JSON or XML; default 20 results per page, max 250
+- **Role:** distinct from GovInfo. GovInfo holds enacted public laws (PLAW) and bill text packages; Congress.gov tracks live bill status, sponsors, committee actions, and member metadata. Use Congress.gov for "is this bill still pending?" and "what was the floor vote?"; use GovInfo for the codified text once enacted.
+
+### SEC EDGAR (Securities Filings)
+
+- **API:** `https://data.sec.gov/` (RESTful JSON)
+- **Auth:** none, but **`User-Agent` header is mandatory** in the form `CompanyName contact@example.com`. Requests without it are rejected.
+- **Rate limit:** 10 requests/second across all EDGAR domains (`data.sec.gov`, `efts.sec.gov`, `www.sec.gov`); exceeding triggers a 403 + ~10-minute IP block. Token-bucket the client well below this — never burst.
+- **Key endpoints:** `/submissions/CIK{cik}.json` (filing history), `/api/xbrl/companyfacts/CIK{cik}.json` (extracted XBRL facts), `/api/xbrl/companyconcept/CIK{cik}/us-gaap/{tag}.json`, full-text search via `efts.sec.gov/LATEST/search-index`
+- **Role:** primary documents for matters touching public-company disclosure (10-K/10-Q/8-K, proxy/DEF 14A, Schedule 13D, Form 4). Often load-bearing in Delaware corporate governance disputes.
+
+### Regulations.gov (Rulemaking Dockets and Comments)
+
+- **API:** `https://api.regulations.gov/v4/`
+- **Auth:** API key from api.data.gov (free); `DEMO_KEY` works for exploration only
+- **Rate limit:** 1,000 requests/hour per key (lower than the others — budget accordingly). Increase requests are case-by-case via GSA.
+- **Endpoints:** `/dockets`, `/documents`, `/comments`, plus `/{type}/{id}` detail variants. Comments have an attachments sub-resource for supporting filings.
+- **Role:** comments on proposed rules and the supporting record behind final rules. Useful for matters touching agency rulemaking history (administrative-law arguments, *Chevron*/post-*Loper Bright* deference questions, public-comment review).
+
+### Delaware Code and Delaware Authority
+
+Delaware case law is well-covered by CourtListener — Court of Chancery (`del-ch`), Delaware Supreme Court (`del`), and Superior Court are all indexed. The gaps are statutory and registry data:
+
+- **Delaware Code (`delcode.delaware.gov`):** **no public API, no bulk download.** Only authenticated PDFs and HTML pages. v1: HTML/PDF fetch on demand into the matter authority store, anchored by Title/Chapter/Section (e.g., 8 Del. C. § 102). Delaware General Corporation Law (Title 8) and the LLC Act (Title 6) are the highest-priority subsets.
+- **Delaware Administrative Code (`regulations.delaware.gov/AdminCode`):** same pattern — HTML/PDF only, no API.
+- **Division of Corporations entity search (`icis.corp.delaware.gov`):** **no public API; CAPTCHA-gated portal.** v1: do not automate. If entity status / file number is needed, the user pastes it manually; we extract and store. Revisit if a commercial alternative is approved.
+- **Court of Chancery / Delaware Supreme Court opinions:** use CourtListener (already covered above). No separate connector needed.
 
 ### BOE (Spain — Legislation)
 
@@ -652,6 +696,24 @@ The **Citations feature is incompatible with `output_config.format`** (structure
 - **Constraints:** 60s query timeout, <5 concurrent connections per IP
 - **Python:** `pip install eurlex`
 
+### Spain — Autonomous-Region Gazettes (BOPV, DOGC, BOJA, others)
+
+National BOE covers state-level legislation. Autonomous communities legislate independently in their own areas of competence (employment, consumer protection, residential leases, regional commercial code variations) and publish in their own gazettes. For matters with a regional element, a single regional connector — parameterized by `source_subtype` — covers each gazette. API maturity varies widely; two integration tiers:
+
+**Tier 1 — first-class APIs:**
+
+- **BOPV (País Vasco):** REST API on Open Data Euskadi (`opendata.euskadi.eus/api-bopv/`) covering BOPV publications from 2008 onward, with ELI metadata. Auth and rate-limit details to confirm at integration time; documented under the broader Open Data Euskadi APIs.
+- **DOGC (Catalunya):** no first-class REST API, but documents are published in **Akoma Ntoso XML, RDF, Turtle, and ELI** alongside HTML/PDF. Datasets are downloadable from Dades Obertes Catalunya and the Portal Jurídic de Catalunya. Fetch by ELI URI deref + dataset pull.
+
+**Tier 2 — search portals only (HTML/PDF + ELI deref):**
+
+- **BOJA (Andalucía):** advanced-search portal (`juntadeandalucia.es/eboja`) and RSS feed; no documented API.
+- **DOGV (Valencia), BOCM (Madrid), DOG (Galicia), BOA (Aragón), BORM (Murcia), BON (Navarra):** search portals and HTML/PDF downloads. Most expose ELI URIs for stable identification even without a first-class API.
+
+**Unifying overlay — datos.gob.es SPARQL:** the Spanish government's open-data portal aggregates ELI-tagged legislation from BOE and the autonomous communities and exposes a SPARQL endpoint (`datos.gob.es/en/accessible-sparql`). Use this as a discovery layer — analogous to EUR-Lex CELLAR for EU law — then fetch the full text from the regional gazette. ELI specifications were extended to autonomous communities in February 2022; coverage applies to legislation published on or after 1978-12-29.
+
+**v1 implementation:** one connector module with per-region adapters keyed off `source_subtype`. BOPV gets the REST path; DOGC gets the ELI/Akoma Ntoso path; the rest fall back to HTML/PDF scrape with ELI URI as canonical identifier. `parse-ecli` already handles the citation-extraction half.
+
 ### Spain Case Law (CENDOJ) — v1 Workaround
 
 CENDOJ reuse terms are unclear for automation. **v1:** support manual upload of case PDFs the user obtains. Extract metadata (court, date, parties, ECLI) on ingest using `parse_ecli`. Revisit automation after legal review.
@@ -660,11 +722,27 @@ CENDOJ reuse terms are unclear for automation. **v1:** support manual upload of 
 
 Agent proposes queries; user approves; results ingested only from a configurable allowlist. Each fetch stored with URL, fetch date, domain.
 
+### Connector Configuration (Environment Variables)
+
+All connector credentials and headers are read from environment variables, mirroring the existing pattern (`ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`). One env var per source; missing values cause the connector to fail loudly with a message naming the variable. No keys are committed to the repo.
+
+| Variable | Purpose | Required? | Format |
+|---|---|---|---|
+| `COURTLISTENER_API_TOKEN` | CourtListener auth | yes for any CourtListener call | opaque token |
+| `GOVINFO_API_KEY` | GovInfo (api.data.gov) | yes | api.data.gov key |
+| `CONGRESS_API_KEY` | Congress.gov (api.data.gov) | yes | api.data.gov key |
+| `REGULATIONS_API_KEY` | Regulations.gov (api.data.gov) | yes | api.data.gov key |
+| `EDGAR_USER_AGENT` | SEC EDGAR `User-Agent` header — **mandatory by SEC**; requests without it are rejected | yes for any EDGAR call | `"legal-agent/0.1 <user-email>"` (e.g. `"legal-agent/0.1 adam@samachi.com"`) |
+| `LEGAL_AGENT_USER_EMAIL` | Generic contact email used as a fallback for `EDGAR_USER_AGENT` and any future source that needs a courtesy contact | optional | RFC-5322 email |
+
+Federal Register, BOE, EUR-Lex, BOPV, DOGC, BOJA, and the rest of the Spanish regional gazettes do not require credentials at this time. If any of them later add auth, add a new variable using the same prefix-by-source pattern.
+
 ### Caching and Resilience
 
-- **Cache:** diskcache (SQLite-backed). Case law: 30-day TTL. Search: 10-min. Legislation: 7-day.
+- **Cache:** diskcache (SQLite-backed). Case law: 30-day TTL. Legislation: 7-day. EDGAR filings: 30-day. Federal Register / Congress.gov / Regulations.gov: 24h. Search results: 10-min.
 - **Retry:** tenacity, exponential backoff (min 2s, max 60s, 5 attempts).
-- **Pagination:** cursor-based for CourtListener, `offsetMark` for GovInfo, `offset/limit` for BOE.
+- **Pagination:** cursor-based for CourtListener; `offsetMark` for GovInfo; `offset/limit` for BOE; page-number for Congress.gov (default 20, max 250); `page[number]`/`page[size]` for Regulations.gov; date-window iteration for EDGAR.
+- **Per-source rate budgets enforced client-side** (token-bucket per host): CourtListener 5,000/hr, GovInfo 36,000/hr, Congress.gov 5,000/hr, Regulations.gov 1,000/hr, EDGAR 10/sec **hard** (budget at ~5/sec to leave headroom for retries — bursts trigger 10-min IP block). EDGAR also requires a `User-Agent: legal-agent <user-email>` header on every request.
 
 ---
 
@@ -803,10 +881,17 @@ The agents use Claude's native tool-calling. v1 has no orchestration framework; 
 | Tool | Purpose |
 |------|---------|
 | `search_matter` | Hybrid retrieval over the current matter's documents |
-| `search_courtlistener` | Query CourtListener |
-| `search_govinfo` | Query GovInfo |
-| `search_boe` | Query BOE |
+| `search_courtlistener` | Query CourtListener (US case law, RECAP/PACER docs, citation lookup) |
+| `search_govinfo` | Query GovInfo (USCODE, CFR, FR, BILLS, PLAW, USCOURTS) |
+| `search_fed_register` | Query Federal Register live rulemaking |
+| `search_congress` | Query Congress.gov (bills, amendments, members, committee actions) |
+| `search_edgar` | Query SEC EDGAR submissions and XBRL company facts |
+| `search_regulations_gov` | Query Regulations.gov dockets, documents, and comments |
+| `fetch_delcode` | Fetch a Delaware Code section by Title/Chapter/Section (HTML/PDF scrape) |
+| `search_boe` | Query BOE (Spain national legislation) |
+| `search_spain_regional` | Query a Spanish autonomous-region gazette by `source_subtype` (BOPV/DOGC/BOJA/DOGV/BOCM/DOG/BOA/BON/BORM); routes via per-region adapter |
 | `search_eurlex` | Query EUR-Lex SPARQL |
+| `search_datos_gob_sparql` | Discover Spanish ELI-tagged legislation across BOE + autonomous communities |
 | `search_web` | Propose web search (user-approved) |
 | `verify_citation` | Check citation against CourtListener |
 | `read_document` | Read a specific chunk or document by ID |
@@ -855,6 +940,8 @@ The agents use Claude's native tool-calling. v1 has no orchestration framework; 
 |---------|---------|
 | parse-ecli | ECLI identifier parsing (Spanish/EU) |
 | eurlex | EUR-Lex SPARQL client |
+| sec-edgar-api | SEC EDGAR submissions / XBRL wrapper (handles UA + rate budget) |
+| SPARQLWrapper | datos.gob.es discovery queries (and fallback for EUR-Lex CELLAR) |
 | surya-ocr | Local OCR fallback for image extraction (replaces Tesseract) |
 | bespoke-minicheck (HF weights) | Local NLI / faithfulness verification of cited claims |
 | sentence-transformers + BGE-M3 | Local embedding fallback for `--local` mode |
@@ -899,6 +986,10 @@ legal-agent issues list
 # Step 5: Authority fetches (manual or agent-driven)
 legal-agent ingest fetch --source courtlistener --query "Delaware non-compete"
 legal-agent ingest fetch --source boe --query "no competencia post-contractual"
+legal-agent ingest fetch --source congress --query "non-compete clause act"
+legal-agent ingest fetch --source edgar --cik 0000320193 --form 10-K
+legal-agent ingest fetch --source delcode --citation "8 Del. C. § 102"
+legal-agent ingest fetch --source spain_regional --subtype dogc --query "treball clàusula no competència"
 
 # Step 6: Per-issue research
 legal-agent issues research --all             # research every open issue in priority order
@@ -977,13 +1068,20 @@ legal-agent clarifications list
 
 ### 6. Authority Connectors
 
-- [ ] CourtListener connector (search, opinions, citation lookup)
-- [ ] GovInfo connector (USCODE, CFR, FR)
+- [ ] CourtListener connector (search, opinions, citation lookup; covers Delaware Chancery + Supreme via `del-ch`/`del`)
+- [ ] GovInfo connector (USCODE, CFR, FR, BILLS, PLAW, USCOURTS)
+- [ ] Federal Register connector (live rulemaking overlay; falls back to GovInfo FR for archive)
+- [ ] Congress.gov connector (bills, amendments, members, committee actions)
+- [ ] SEC EDGAR connector (submissions, XBRL company facts, full-text search; mandatory `User-Agent` + 10 req/sec ceiling)
+- [ ] Regulations.gov connector (dockets, documents, comments; lower 1,000/hr budget)
+- [ ] Delaware Code fetcher (HTML/PDF scrape, anchored by Title/Chapter/Section; Title 8 + Title 6 priority)
 - [ ] BOE connector (legislation, block-level retrieval)
+- [ ] Spanish autonomous-region gazette connector (BOPV REST + DOGC ELI/Akoma Ntoso + Tier-2 HTML/PDF scrape; per-region adapter keyed off `source_subtype`)
+- [ ] datos.gob.es SPARQL discovery layer (Spanish ELI-tagged legislation across state + regions)
 - [ ] EUR-Lex connector (SPARQL)
 - [ ] Caching (diskcache, tiered TTLs)
-- [ ] Retry (tenacity, exponential backoff)
-- [ ] `ingest fetch` command
+- [ ] Retry (tenacity, exponential backoff) + per-host token-bucket rate limiter
+- [ ] `ingest fetch` command (supports `--source` and `--subtype` for regional routing)
 - [ ] Citation verification wired into CI
 
 ### 7. Per-Issue Research Agent
@@ -1022,7 +1120,7 @@ legal-agent clarifications list
 - `timeline review` lets the user confirm/edit/merge/discard, and `timeline lock` gates downstream stages.
 - `parties review` and `parties represent` produce exactly one designated representing party.
 - `issues spot` produces a prioritized list of issues, each tied to a triggering event and framed from the representing party's posture.
-- The tool can fetch a small authoritative corpus for US federal, Delaware, and Spain.
+- The tool can fetch a small authoritative corpus for US federal (CourtListener, GovInfo, Federal Register, Congress.gov, SEC EDGAR, Regulations.gov), Delaware (CourtListener Chancery/Supreme + Delaware Code on-demand), and Spain (BOE plus at least one autonomous-region gazette via the regional connector).
 - `issues research` produces verified-citation memos or marks issues `unresolvable` with explicit "what's missing."
 - Every citation in a memo is verified (eyecite + CourtListener at minimum).
 - `brief generate` produces a standing brief with no uncited claims, written from the representing party's posture.
